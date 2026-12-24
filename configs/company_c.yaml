@@ -1,0 +1,43 @@
+# C사: 공개 BOSCH 플라즈마 식각 (Zenodo 17122442, CC BY 4.0). 먼저 scripts/prepare_company_c.py 실행
+company: c812c252c  # 웹의 기업 식별자(해시)와 같아야 그 기업 화면에 보인다
+process: BOSCH_plasma_etch
+data_source: "공개 데이터 1건 — Zenodo 17122442 (Sayyed et al., CC BY 4.0), 장비 1대 · 웨이퍼 88장"
+
+dataset:
+  path: data/company_c/wafers.csv
+  id_column: experiment_key
+  time_column: run_start
+
+targets:
+  pattern: "si_etch_{i}"   # 89지점 Si 식각 깊이 (좌표는 data/company_c/points.csv)
+  range: [1, 89]
+  unit: "um"
+
+inputs:
+  categorical_columns: [cond_target]
+
+split:
+  method: group          # lot 단위: 뒤쪽 lot 이 new, 나머지는 lot 하나씩 빼는 교차검증
+  group_column: lot
+  train_fraction: 0.7
+  valid_fraction: 0.1
+
+features:
+  operators:
+    - {name: drop_constant}
+    - {name: one_hot, params: {columns: [cond_target]}}
+    - {name: standardize, params: {clip: 5.0}}
+
+model:        # 본 모델은 모든 회사에서 XGBoost. 트리 수·깊이만 웨이퍼 수에 맞춰 작게
+  algorithm: xgboost
+  params: {n_estimators: 100, learning_rate: 0.05, max_depth: 3}
+
+baselines:
+  - {name: mean, algorithm: mean}
+  - name: order_only          # 처리 순서만 아는 모델. 본 모델은 이것보다 나아야 의미가 있다
+    algorithm: linear
+    params: {alpha: 1.0}
+    operators:
+      - {name: select_columns, params: {columns: [wafer_order]}}
+  - {name: raw_random_forest, algorithm: random_forest}
+  - {name: linear, algorithm: linear, params: {alpha: 10.0}}

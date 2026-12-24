@@ -1,0 +1,84 @@
+# B사: 합성 PVD (scripts/generate_company_b.py, seed 42). 실제 공정 데이터가 아니다.
+company: c1fd05ba0  # 웹의 기업 식별자(해시)와 같아야 그 기업 화면에 보인다
+process: PVD_synthetic
+data_source: "합성 데이터 기준 — 자체 생성기 scripts/generate_company_b.py (seed 42)"
+
+dataset:
+  path: data/company_b/pvd_b.csv
+  id_column: WAFER_ID
+  time_column: PROCESS_TIME
+
+targets:
+  pattern: "THK_P{i}"     # 9개 지점 두께
+  range: [1, 9]
+  unit: "nm (합성)"
+
+inputs:
+  categorical_columns: [CHAMBER]
+  exclude_columns: [LOT_ID]     # 식별자
+  # 계측 후에만 알 수 있는 값 → 입력 금지 (Validator가 차단)
+  leakage_columns: [METRO_AVG, QC_FLAG]
+
+row_filters:
+  - {column: QC_FLAG, not_equal: bad, reason: "계측 품질 bad"}
+
+split:
+  method: time
+  train_fraction: 0.7
+  valid_fraction: 0.1
+
+# 가스 비율(ratio)은 일부러 넣지 않았다: LLM 제안기가 찾아내는지 Recall을 재기 위한 기준 설정
+features:
+  operators:
+    - {name: drop_high_missing, params: {threshold: 0.5}}
+    - {name: drop_constant}
+    - {name: missing_indicator, params: {min_fraction: 0.05}}
+    - {name: impute, params: {strategy: median}}
+    - {name: one_hot, params: {columns: [CHAMBER]}}
+
+# LLM에 보내는 내용만 바꾼다 (학습에는 영향 없음). anonymize: none | alias | full
+llm:
+  anonymize: none
+  hide_target_stats: true
+  aliases:
+    CHAMBER: UNIT_ID
+    DC_POWER_KW: POWER_1
+    DEP_TIME_S: DURATION_1
+    PRESSURE_MTORR: PRESSURE_1
+    SPACING_MM: DISTANCE_1
+    GAS1_SLM: GAS_FLOW_A
+    GAS2_SLM: GAS_FLOW_B
+    GAS3_SLM: GAS_FLOW_C
+    TARGET_KWH: CONSUMABLE_USAGE_1
+    VOLTAGE_V: VOLTAGE_1
+    CURRENT_A: CURRENT_1
+    HEATER_TEMP_C: TEMPERATURE_1
+    CHUCK_TEMP_C: TEMPERATURE_2
+    BASE_PRESSURE_TORR: PRESSURE_2
+    ROTATION_RPM: ROTATION_SPEED_1
+    COOLING_WATER_LPM: LIQUID_FLOW_1
+    ROOM_HUMIDITY_PCT: HUMIDITY_1
+    STEP_NO: STEP_INDEX_1
+    AUX_SENSOR: SENSOR_1
+
+model:
+  algorithm: xgboost
+  params: {n_estimators: 400, learning_rate: 0.05, max_depth: 6}
+
+baselines:
+  - {name: mean, algorithm: mean}
+  - name: linear
+    algorithm: linear
+    params: {alpha: 1.0}
+    operators:
+      - {name: drop_high_missing, params: {threshold: 0.5}}
+      - {name: drop_constant}
+      - {name: missing_indicator, params: {min_fraction: 0.05}}
+      - {name: impute, params: {strategy: median}}
+      - {name: one_hot, params: {columns: [CHAMBER]}}
+      - {name: standardize, params: {clip: 5.0}}
+  - name: raw_random_forest
+    algorithm: random_forest
+    operators:
+      - {name: impute, params: {strategy: median}}
+      - {name: one_hot, params: {columns: [CHAMBER]}}

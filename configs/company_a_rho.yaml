@@ -1,0 +1,66 @@
+# A사 비저항: 공개 PVD AlCu v2 (Zenodo 23442538, CC BY 4.0)
+company: c8cbad07f_rho  # 웹의 기업 식별자(해시)와 같아야 그 기업 화면에 보인다
+process: PVD_AlCu
+data_source: "공개 데이터 1건 — Zenodo 23442538 (Mević et al., ECAI 2025, CC BY 4.0), 단위 미기재"
+
+dataset:
+  path: data/company_a/apc_spc_AlCu_inputs_outputs.csv
+  read: {sep: ";", skiprows: 1}   # 첫 줄이 제목 행
+  id_column: wafer_id
+  time_column: runstart
+
+targets:
+  layout: spiral   # 좌표 비공개: 1번=중심, 번호가 클수록 외곽
+  pattern: "RAW_VALUE_{i}"     # 17개 지점 비저항
+  range: [1, 17]
+  unit: "미기재"
+
+inputs:
+  categorical_columns: [equipment, machine]
+  exclude_columns: [bat_id, lot, batchstart, batchend, runend]   # 식별자·시간
+  # 계측 후에만 알 수 있는 값 → 입력 금지 (Validator가 차단)
+  leakage_patterns:
+    - "RAW_VALUE_\\d+"        # 비저항 = 1.4723 × 두께 × 면저항
+    - "RAW_VALUE_r_\\d+"      # 면저항
+    - "RAW_VALUE_t_\\d+"      # 두께
+    - "mean_.*"               # mean_thickness, mean_resistance
+    - "quality_.*"            # 계측 품질 판정
+  leakage_columns: [stable_state]   # 계측 결과와 함께 제공된 상태 값 (보수적으로 제외, 가정)
+
+row_filters:
+  - {column: quality_resistivity, not_equal: bad, reason: "비저항 계측 품질 bad"}
+
+split:
+  method: time
+  train_fraction: 0.7
+  valid_fraction: 0.1
+
+features:
+  operators:
+    - {name: drop_high_missing, params: {threshold: 0.5}}
+    - {name: drop_constant}
+    - {name: missing_indicator, params: {min_fraction: 0.05}}
+    - {name: impute, params: {strategy: median}}
+    - {name: one_hot, params: {columns: [equipment, machine]}}
+
+model:
+  algorithm: xgboost
+  params: {n_estimators: 400, learning_rate: 0.05, max_depth: 6}
+
+baselines:
+  - {name: mean, algorithm: mean}
+  - name: linear
+    algorithm: linear
+    params: {alpha: 1.0}
+    operators:
+      - {name: drop_high_missing, params: {threshold: 0.5}}
+      - {name: drop_constant}
+      - {name: missing_indicator, params: {min_fraction: 0.05}}
+      - {name: impute, params: {strategy: median}}
+      - {name: one_hot, params: {columns: [equipment, machine]}}
+      - {name: standardize, params: {clip: 5.0}}   # 학습 범위 밖 값이 선형 외삽을 폭주시키지 않도록
+  - name: raw_random_forest     # Raw 컬럼만 쓴 RF (성공 기준의 비교 대상)
+    algorithm: random_forest
+    operators:
+      - {name: impute, params: {strategy: median}}
+      - {name: one_hot, params: {columns: [equipment, machine]}}

@@ -1,0 +1,118 @@
+# OSAF 프로토타입
+
+**OSAF (OpenSemi Agent Framework)** 는 반도체 공정 데이터로 계측값(두께, 식각 깊이 등)을 예측하는 프레임워크의 프로토타입입니다.
+
+확인하려는 것은 하나입니다. **새 회사나 새 공정을 코어 코드 수정 없이 설정 파일(YAML) 추가만으로 붙일 수 있는가.**
+공통 연산자로 표현할 수 없는 Feature는 plugin으로 추가합니다.
+
+## 주요 기능
+
+- **설정 주도 실행**: 데이터 경로, 타깃, 누수 컬럼, Feature 연산자, 모델을 회사별 YAML에 적습니다.
+- **학습 전 검사**: 없는 컬럼, 타깃·누수 컬럼 사용, 타깃과 상관이 지나치게 높은 입력 등을 발견하면 학습하지 않습니다.
+- **시간순·lot 단위 분할**: 무작위로 섞지 않고, 나중에 들어온 웨이퍼를 예측하는 상황을 평가합니다.
+- **사전·사후 보고서**: 계측 전 예측과, 실측이 나온 뒤의 오차를 보고합니다.
+- **LLM 설정 제안**: LLM은 설정만 제안합니다. 코드를 만들거나 실행하지 않으며, 검사를 통과하고 사람이 승인해야 저장됩니다.
+
+```
+YAML 설정 → 데이터 읽기 → 검사 → Feature 연산자 → 학습(XGBoost + 기준선) → 평가 → 사전 예측 → 보고서
+```
+
+## 시작하기
+
+Python 3.10 이상이 필요합니다. 명령은 저장소 루트에서 실행합니다.
+
+```bash
+pip install -r requirements.txt
+python -m pytest -q                              # 실제 데이터 없이 합성 데이터로 실행
+
+python scripts/download_company_a.py             # A사 공개 데이터 내려받기 (약 15 MB, MD5 확인)
+python -m osaf validate configs/company_a.yaml   # 설정·데이터 검사
+python -m osaf run configs/company_a.yaml        # 학습, 평가, 사전 예측, 사전 보고서
+python -m osaf post-report runs/<run_id>         # 실측 대비 사후 보고서
+python -m osaf operators                         # 사용할 수 있는 연산자·알고리즘 목록
+```
+
+결과는 `runs/<run_id>/`에 저장됩니다.
+
+| 파일 | 내용 |
+|---|---|
+| `pre_report.md` | 데이터 요약, Feature 설정, 검증 성능(기준선 비교), 신규 웨이퍼 예측 |
+| `predictions.csv` | 신규 웨이퍼 예측값 (`is_prediction=True`, 모델 버전, run ID 포함) |
+| `post_report.md` | 실측과 예측 비교, 지점별 오차, 오차가 큰 웨이퍼 |
+| `retrain_candidates.csv` | 재학습 후보. 실측값만 사용 |
+| `metadata.json` | 설정, 데이터 MD5, 분할 정보, 검사 기록, 검증 지표 |
+| `models.joblib` | 학습한 모델 |
+
+실행 결과 예시는 `example_run/`에 있습니다.
+
+## 데이터
+
+원본 데이터는 저장소에 포함하지 않습니다.
+
+| 설정 | 데이터 | 준비 방법 |
+|---|---|---|
+| `configs/company_a.yaml` (`_rs`, `_rho`는 면저항·비저항) | 공개 PVD AlCu v2, [Zenodo 23442538](https://zenodo.org/records/23442538) (Mević et al., ECAI 2025, CC BY 4.0) | `python scripts/download_company_a.py` |
+| `configs/company_b.yaml` | 직접 만든 **합성** PVD 데이터 | `python scripts/generate_company_b.py` |
+| `configs/company_c.yaml` | 공개 BOSCH 플라즈마 식각, [Zenodo 17122442](https://zenodo.org/records/17122442) (CC BY 4.0) | 원본을 브라우저로 받아 `data/company_c/`에 두고 `python scripts/prepare_company_c.py` |
+
+A·C의 결과는 각각 공개 데이터 1건, B의 결과는 합성 데이터 기준입니다. 실제 양산 라인의 성능을 뜻하지 않습니다.
+A사 데이터의 두께 단위는 원본에 적혀 있지 않습니다.
+
+## 새 회사·공정 추가
+
+1. `configs/`에 YAML을 만듭니다. 데이터 경로와 읽기 옵션, ID·시간 컬럼, 타깃, 누수 컬럼, 연산자, 모델을 적습니다.
+2. 공통 연산자로 부족하면 별도 모듈에서 `@register_operator`로 등록하고 YAML의 `plugins`에 모듈 경로를 적습니다.
+3. `python -m osaf validate <설정>`을 통과한 뒤 `python -m osaf run <설정>`을 실행합니다.
+
+## LLM 설정 제안 (선택)
+
+```bash
+python -m osaf propose configs/company_a.yaml                 # 로그인한 Claude Code CLI 사용
+python -m osaf propose configs/company_a.yaml --backend api   # Claude API 인증 사용
+```
+
+승인하면 `configs/company_a.llm-v1.yaml`처럼 새 파일로 저장하며, 원본 설정은 바뀌지 않습니다.
+
+> **외부 전송 주의**: 이 기능과 웹의 설정 초안 기능은 Anthropic의 LLM에 정보를 보냅니다.
+> CLI는 컬럼 이름, 학습 구간 요약 통계, 공정 설명을 보내고, 웹은 컬럼 이름, 컬럼 요약(타입·결측 비율·고유값 수), 공정 설명, 올린 데이터 설명 문서를 보냅니다.
+> 원본 데이터 행은 보내지 않습니다. 회사 데이터를 쓰기 전에 전송해도 되는 정보인지 확인하세요.
+
+## 화면
+
+두 가지가 있으며 모두 선택 사항입니다.
+
+**Streamlit** (로컬에서 결과 확인)
+
+```bash
+python -m streamlit run ui/app.py   # http://localhost:8501
+```
+
+**웹** (계정과 회사별 분리, React + FastAPI, Node 18 이상 필요)
+
+```bash
+cd web && npm install && npm run build && cd ..
+python -m api.manage seed                                       # 초기 관리자 admin / admin 생성
+python -m uvicorn api.main:app --host 127.0.0.1 --port 8000     # http://127.0.0.1:8000
+```
+
+> **보안 주의**: 초기 계정 `admin / admin`은 누구나 아는 값입니다. 서버를 켜면 바로 로그인해 비밀번호를 바꾸세요.
+> 웹은 프로토타입이며 HTTPS를 제공하지 않습니다. 외부에 공개된 서버에 그대로 올리지 마세요.
+> 운영할 때는 `OSAF_JWT_SECRET`을 설정하고, HTTPS 프록시 뒤에서는 `OSAF_COOKIE_SECURE=1`을 지정합니다.
+
+## 폴더 구조
+
+```
+configs/     회사별 설정
+osaf/        공통 코어 (검사, Feature 연산자, 모델, 보고서, LLM 제안)
+scripts/     데이터 내려받기·생성·전처리
+ui/          Streamlit 화면
+api/, web/   웹 서버와 화면
+tests/       pytest
+```
+
+## 현재 한계
+
+- 모델 성능 목표를 아직 달성하지 못했습니다. 목표 수치도 확정 전입니다.
+- C사의 새 lot에서는 모델이 단순 기준선(처리 순서)보다 못했습니다.
+- 학습 범위를 벗어난 입력 경고는 오차가 큰 웨이퍼를 가려내지 못합니다.
+- MLflow, 작업 큐 같은 운영 기능은 없습니다.
