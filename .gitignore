@@ -3,6 +3,7 @@ data/
 runs/
 *.joblib
 .predict-*/
+configs/local*.json
 
 # 로컬 DB, 감사 로그
 *.sqlite

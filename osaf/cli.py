@@ -10,6 +10,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+from pathlib import Path
 
 from .config import load_config
 
@@ -17,6 +18,13 @@ from .config import load_config
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="osaf")
     sub = ap.add_subparsers(dest="cmd", required=True)
+    process_prediction = sub.add_parser("process-prediction", aliases=["regression"], help="공정 결과 예측 모델 학습")
+    actions = process_prediction.add_subparsers(dest="action", required=True)
+    for action in ("validate", "train"):
+        actions.add_parser(action).add_argument("config", type=Path)
+    prediction = actions.add_parser("predict", help="직접 생성한 신뢰할 수 있는 실행 폴더만 사용")
+    prediction.add_argument("run_dir", type=Path)
+    prediction.add_argument("csv", type=Path, nargs="?")
     sub.add_parser("operators", help="등록된 연산자·알고리즘 목록")
     v = sub.add_parser("validate", help="설정과 데이터 호환성 검사")
     v.add_argument("config")
@@ -32,6 +40,8 @@ def main(argv: list[str] | None = None) -> int:
     pr.add_argument("--description", default=None, help="LLM에 줄 공정 설명")
     a = ap.parse_args(argv)
 
+    if a.cmd in ("process-prediction", "regression"):
+        return _process_prediction(a)
     if a.cmd == "operators":
         from .features import list_operators
         from .models import list_algorithms
@@ -64,6 +74,33 @@ def main(argv: list[str] | None = None) -> int:
     if a.cmd == "propose":
         return _propose(a)
     return 2
+
+
+def _process_prediction(a: argparse.Namespace) -> int:
+    from . import process_prediction
+
+    try:
+        if a.action == "validate":
+            print(json.dumps(process_prediction.validate(a.config), ensure_ascii=False, indent=2))
+        elif a.action == "train":
+            run = process_prediction.train(a.config)
+            metrics = json.loads((run / "metrics.json").read_text(encoding="utf-8"))
+            for name, result in metrics["validation"].items():
+                devices = ", ".join(result["devices"])
+                print(f"{name} 검증 평균 표준화 RMSE {result['score']:.6g} {devices}")
+            print(f"실행 폴더 {run}")
+            print(json.dumps(metrics["test"], ensure_ascii=False, indent=2))
+            for message in metrics["warnings"]:
+                print(f"[경고] {message}", file=sys.stderr)
+        else:
+            result, notices = process_prediction.predict(a.run_dir, a.csv)
+            print(f"{len(result)}행 예측 완료 · {result.attrs['path']}")
+            for message in notices:
+                print(f"[경고] {message}", file=sys.stderr)
+    except (ValueError, OSError, RuntimeError, ImportError) as exc:
+        print(f"실패: {exc}", file=sys.stderr)
+        return 1
+    return 0
 
 
 def _propose(a: argparse.Namespace) -> int:

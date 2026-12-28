@@ -1,0 +1,71 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "ProcessPredict • 단일 데이터셋 설정",
+  "description": "이 스키마는 설정 구조를 확인한다. 파일 존재, 열의 역할 간 중복, 값과 행의 독립성은 별도 확인한다.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["train_csv", "numeric_inputs", "categorical_inputs", "targets", "split", "device"],
+  "properties": {
+    "train_csv": {
+      "$ref": "#/$defs/csv",
+      "description": "입력과 회귀 정답이 모두 들어 있는 원본 CSV의 경로"
+    },
+    "predict_csv": {
+      "$ref": "#/$defs/csv",
+      "description": "정답 없이 입력만 들어 있는 신규 예측용 CSV의 경로. 학습 때는 생략 가능하다."
+    },
+    "numeric_inputs": {
+      "$ref": "#/$defs/columns",
+      "description": "크기나 차이에 의미가 있는 입력 열"
+    },
+    "categorical_inputs": {
+      "$ref": "#/$defs/columns",
+      "description": "장비 종류 등 이름이나 코드로 구분할 입력 열"
+    },
+    "targets": {
+      "$ref": "#/$defs/columns",
+      "minItems": 1,
+      "description": "예측할 수치형 정답 열. 지정 순서를 결과에 유지한다."
+    },
+    "units": {
+      "type": "object",
+      "description": "출력 열 이름과 단위. 자동 환산하지 않는다.",
+      "propertyNames": {"$ref": "#/$defs/column"},
+      "additionalProperties": {"$ref": "#/$defs/column"}
+    },
+    "split": {
+      "description": "독립 행은 random, 그룹 격리는 group, 미래 예측은 time, 분할 열에 train, valid, test가 지정된 경우는 predefined를 사용한다.",
+      "oneOf": [
+        {
+          "type": "object",
+          "required": ["strategy"],
+          "properties": {"strategy": {"const": "random"}},
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["strategy", "column"],
+          "properties": {
+            "strategy": {"enum": ["group", "time", "predefined"]},
+            "column": {"$ref": "#/$defs/column"}
+          },
+          "additionalProperties": false
+        }
+      ]
+    },
+    "device": {
+      "type": "string",
+      "enum": ["auto", "cuda", "cpu"],
+      "description": "auto는 모델별 GPU 우선과 사유를 남기는 CPU 전환, cuda는 GPU 필수, cpu는 CPU 고정이다."
+    }
+  },
+  "anyOf": [
+    {"properties": {"numeric_inputs": {"minItems": 1}}},
+    {"properties": {"categorical_inputs": {"minItems": 1}}}
+  ],
+  "$defs": {
+    "column": {"type": "string", "minLength": 1, "pattern": "^\\S(?:[^\\r\\n]*\\S)?$"},
+    "columns": {"type": "array", "uniqueItems": true, "items": {"$ref": "#/$defs/column"}},
+    "csv": {"type": "string", "minLength": 5, "pattern": "^\\S[^\\r\\n]*\\.[cC][sS][vV]$"}
+  }
+}

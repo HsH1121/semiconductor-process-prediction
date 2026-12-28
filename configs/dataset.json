@@ -1,0 +1,9 @@
+{
+  "train_csv": "data/train.csv",
+  "predict_csv": "data/predict.csv",
+  "numeric_inputs": ["temperature_c", "pressure_mtorr", "time_min"],
+  "categorical_inputs": ["equipment"],
+  "targets": ["thickness_nm", "uniformity_pct"],
+  "split": {"strategy": "random"},
+  "device": "auto"
+}

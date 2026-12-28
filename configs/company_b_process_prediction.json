@@ -1,0 +1,13 @@
+{
+  "train_csv": "data/company_b/pvd_b.csv",
+  "predict_csv": "examples/company_b_predict.csv",
+  "numeric_inputs": [
+    "GAS1_SLM", "GAS2_SLM", "DC_POWER_KW", "DEP_TIME_S",
+    "PRESSURE_MTORR", "SPACING_MM", "TARGET_KWH"
+  ],
+  "categorical_inputs": ["CHAMBER"],
+  "targets": ["THK_P1", "THK_P9"],
+  "units": {"THK_P1": "nm", "THK_P9": "nm"},
+  "split": {"strategy": "group", "column": "LOT_ID"},
+  "device": "auto"
+}
