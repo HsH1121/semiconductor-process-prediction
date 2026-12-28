@@ -5,6 +5,18 @@
 확인하려는 것은 하나입니다. **새 회사나 새 공정을 코어 코드 수정 없이 설정 파일(YAML) 추가만으로 붙일 수 있는가.**
 공통 연산자로 표현할 수 없는 Feature는 plugin으로 추가합니다.
 
+## 단일 CSV로 MLP와 XGBoost 비교
+
+수치형·범주형 입력과 예측할 수치형 열을 JSON으로 지정할 수 있습니다. 기존 YAML 실행은 그대로 유지됩니다. [설치, 데이터 준비 및 첫 평가 결과](docs/process_prediction.md)를 참고하세요.
+
+**Optuna 자동 튜닝**을 켜면 학습 데이터 안에서 교차 검증과 조기 종료로 MLP와 XGBoost 설정을 각각 찾습니다. XGBoost는 회사별 YAML 흐름과 같은 공통 설정에서 탐색을 시작합니다. 모델별로 검증 오차가 기본 설정보다 낮을 때만 튜닝 설정을 채택합니다. [설정 방법과 과적합 점검](docs/process_prediction.md#optuna)을 참고하세요.
+
+GPU 환경과 예제가 준비된 경우 저장소 루트에서 `.\.venv\Scripts\python.exe -m streamlit run ui/app.py --server.address 127.0.0.1`을 실행한 뒤 사이드바에서 **공정 결과 예측**을 선택하세요. 공개 A사 예제는 시간순으로, 합성 B사 예제는 LOT별로 분할합니다.
+
+D사 CMP의 [대표값 추출 방법](data_preparation/company_d/cmp/representative_values.md)과 [기존 모델 비교 실험 기록](data_preparation/company_d/cmp/company_d_cmp.md)은 회사별 예제에 정리했습니다.
+
+[회사별 전처리 예제](data_preparation/README.md)처럼 회사에서 센서 원본을 회차당 한 행으로 변환한 뒤 CSV와 입력 설정을 서비스에 전달합니다.
+
 ## 주요 기능
 
 - **설정 주도 실행**: 데이터 경로, 타깃, 누수 컬럼, Feature 연산자, 모델을 회사별 YAML에 적습니다.

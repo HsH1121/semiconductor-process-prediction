@@ -478,6 +478,12 @@ def select_run(runs: list[Path], metas: dict[Path, dict]) -> Path:
 def main() -> None:
     st.set_page_config(page_title="OSAF 프로토타입", layout="wide")
     st.title("OSAF — OpenSemi Agent Framework")
+    default_page = int(st.query_params.get("mode") in ("process_prediction", "regression"))
+    if st.sidebar.radio("작업", ["웨이퍼 분석", "공정 결과 예측"], index=default_page) == "공정 결과 예측":
+        from ui.process_prediction import render
+
+        render()
+        return
 
     runs = data.list_runs()
     run_dir = meta = None
