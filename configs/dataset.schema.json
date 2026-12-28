@@ -65,12 +65,22 @@
         "group_column": {"$ref": "#/$defs/column", "description": "random 또는 predefined의 내부 교차 검증에서만 함께 묶는 열"}
       }
     },
+    "selection_folds": {
+      "type": "integer", "minimum": 1, "maximum": 10, "default": 5,
+      "description": "학습·검증 합본을 나눠 후보를 반복 비교하는 횟수. 1이면 검증 구간에서 한 번만 비교한다."
+    },
+    "compare_train_below": {
+      "type": "number",
+      "description": "단일 출력에서 전체 학습과 이 값 미만으로 한정한 학습을 동일한 검증 행으로 비교한다."
+    },
     "device": {
       "type": "string",
       "enum": ["auto", "cuda", "cpu"],
       "description": "auto는 모델별 GPU 우선과 사유를 남기는 CPU 전환, cuda는 GPU 필수, cpu는 CPU 고정이다."
     }
   },
+  "if": {"required": ["compare_train_below"]},
+  "then": {"properties": {"targets": {"maxItems": 1}}},
   "anyOf": [
     {"properties": {"numeric_inputs": {"minItems": 1}}},
     {"properties": {"categorical_inputs": {"minItems": 1}}}

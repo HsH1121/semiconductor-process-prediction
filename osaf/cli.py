@@ -18,13 +18,10 @@ from .config import load_config
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="osaf")
     sub = ap.add_subparsers(dest="cmd", required=True)
-    process_prediction = sub.add_parser("process-prediction", aliases=["regression"], help="공정 결과 예측 모델 학습")
+    process_prediction = sub.add_parser("process-prediction", aliases=["regression"], help="공정 결과 예측 모델 비교 및 학습")
     actions = process_prediction.add_subparsers(dest="action", required=True)
     for action in ("validate", "train"):
-        command = actions.add_parser(action)
-        command.add_argument("config", type=Path)
-        if action == "train":
-            command.add_argument("--model", choices=["mlp", "xgboost"], default="mlp")
+        actions.add_parser(action).add_argument("config", type=Path)
     prediction = actions.add_parser("predict", help="직접 생성한 신뢰할 수 있는 실행 폴더만 사용")
     prediction.add_argument("run_dir", type=Path)
     prediction.add_argument("csv", type=Path, nargs="?")
@@ -86,7 +83,7 @@ def _process_prediction(a: argparse.Namespace) -> int:
         if a.action == "validate":
             print(json.dumps(process_prediction.validate(a.config), ensure_ascii=False, indent=2))
         elif a.action == "train":
-            run = process_prediction.train(a.config, model=a.model)
+            run = process_prediction.train(a.config)
             metrics = json.loads((run / "metrics.json").read_text(encoding="utf-8"))
             for name, result in metrics["validation"].items():
                 devices = ", ".join(result["devices"])
@@ -96,7 +93,10 @@ def _process_prediction(a: argparse.Namespace) -> int:
                     print(f"  Optuna 완료 {t['completed_trials']}회 · 중단 {t['pruned_trials']}회 · "
                           f"내부 검증 {t['best_score']:.6g} · 튜닝 후보 학습 횟수 {t['best_steps']} · "
                           f"탐색 {t['seconds']:.1f}초")
-            print(f"학습 모델 {metrics['selected']} · 실행 폴더 {run}")
+            for key, pair in metrics.get("setting_choices", {}).items():
+                label = "기본" if pair["adopted"] == pair["default"] else "튜닝"
+                print(f"{key} · {label} 설정 채택")
+            print(f"선택 모델 {metrics['selected']} · 실행 폴더 {run}")
             print(json.dumps(metrics["test"], ensure_ascii=False, indent=2))
             for message in metrics["warnings"]:
                 print(f"[경고] {message}", file=sys.stderr)

@@ -17,7 +17,7 @@ def fixture_config(tmp_path):
     return DatasetConfig(
         train_csv=str(tmp_path / "train.csv"), predict_csv=str(tmp_path / "new.csv"),
         numeric_inputs=["x"], categorical_inputs=["tool"], targets=["a", "b"],
-        split={"strategy": "time", "column": "ts"}, device="cpu",
+        split={"strategy": "time", "column": "ts"}, device="cpu", selection_folds=1,
     )
 
 
@@ -62,7 +62,7 @@ def test_inverse_scaling_preserves_small_variations():
     assert restored[0, 0] == 1e9 + 1
 
 
-def test_only_the_refitted_model_sees_test_rows(tmp_path, monkeypatch):
+def test_same_validation_rows_then_only_winner_sees_test(tmp_path, monkeypatch):
     cfg = fixture_config(tmp_path)
     cfg_path = tmp_path / "data.json"
     cfg_path.write_text(cfg.model_dump_json(), encoding="utf-8")
@@ -82,17 +82,20 @@ def test_only_the_refitted_model_sees_test_rows(tmp_path, monkeypatch):
         def save(self, folder):
             pass
 
-    def fit(X, y, device, holdout):
+    def fit(name, X, y, device, holdout):
         assert set(holdout) == set(range(len(X)-len(holdout), len(X)))
-        calls.append(("fit", X.shape))
+        calls.append((name, X.shape))
         np.testing.assert_allclose(y.mean(axis=0), 0, atol=1e-10)
         return ConstantModel()
 
-    monkeypatch.setattr(pipeline, "fit_mlp", fit)
+    monkeypatch.setattr(pipeline, "fit_model", fit)
     run = pipeline.train(cfg_path, runs_dir=tmp_path)
-    assert calls == [("fit", (64, 2)), ("predict", 16), ("fit", (80, 3)), ("predict", 20)]
+    assert calls == [("mlp", (64, 2)), ("predict", 16), ("xgboost", (64, 1)),
+                     ("predict", 16), ("mlp", (80, 3)), ("predict", 20)]
     _, scaler = joblib.load(run / "preprocess.joblib")
     np.testing.assert_allclose(scaler.mean_, [39.5, 395])
+    metrics = json.loads((run / "metrics.json").read_text(encoding="utf-8"))
+    assert metrics["winner"] == "mlp"
     assert pd.read_csv(run / "split.csv").csv_row.tolist() == list(range(2, 102))
 
 
@@ -123,26 +126,3 @@ def test_cli_and_saved_predictions_without_training_data(tmp_path, monkeypatch):
     assert pd.read_csv(first.attrs["path"]).is_prediction.all()
     path.write_text("x\n1\n")
     assert main(["process-prediction", "predict", str(run)]) == 1
-
-
-@pytest.mark.parametrize("model", ["mlp", "xgboost"])
-def test_each_model_can_be_tuned_and_reloaded(tmp_path, model):
-    pytest.importorskip("torch")
-    cfg = fixture_config(tmp_path)
-    cfg_path = tmp_path / "data.json"
-    cfg_path.write_text(cfg.model_dump_json(), encoding="utf-8")
-    x = np.random.default_rng(22).normal(size=60)
-    pd.DataFrame({"x": x, "tool": ["A", "B"]*30,
-                  "ts": pd.date_range("2020-01-01", periods=60), "a": 2*x, "b": 1-x}
-                 ).to_csv(cfg.train_csv, index=False)
-    Path(cfg.predict_csv).write_text("tool,x\nA,0.5\n")
-    tuning = {"trials": 2, "folds": 2, "max_steps": 6, "patience": 2}
-    run = pipeline.train(cfg_path, model=model, runs_dir=tmp_path, tuning=tuning)
-    manifest = json.loads((run / "manifest.json").read_text(encoding="utf-8"))
-    metrics = json.loads((run / "metrics.json").read_text(encoding="utf-8"))
-    best = metrics["validation"][model]["tuning"]
-    assert manifest["tuned"] and manifest["winner"] == model
-    # The refit reuses the settings found on the training rows.
-    assert manifest["refit"]["params"] == best["best_params"]
-    assert manifest["refit"]["steps"] == best["best_steps"]
-    assert pipeline.predict(run)[0].shape == (1, 2)

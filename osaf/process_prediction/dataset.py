@@ -64,7 +64,10 @@ class DatasetConfig(_Strict):
     split: RandomSplit | ColumnSplit = Field(discriminator="strategy")
     device: Literal["auto", "cuda", "cpu"]
     units: dict[Name, Name] = Field(default_factory=dict)
+    compare_train_below: float | None = Field(default=None, allow_inf_nan=False)
     tuning: TuningConfig | None = None
+    # 1 compares candidates once on the validation rows only.
+    selection_folds: int = Field(default=5, ge=1, le=10)
 
     @property
     def inputs(self) -> list[str]:
@@ -83,6 +86,8 @@ class DatasetConfig(_Strict):
             raise ValueError("입력 열을 하나 이상 지정하세요.")
         if self.tuning and self.tuning.group_column and self.split.strategy in {"time", "group"}:
             raise ValueError("시간·그룹 분할은 기존 열을 유지합니다. tuning.group_column을 생략하세요.")
+        if self.compare_train_below is not None and len(self.targets) != 1:
+            raise ValueError("학습 상한 비교는 단일 출력에만 사용할 수 있습니다.")
         if PREDICTION_FLAG in self.training_columns:
             raise ValueError(f"'{PREDICTION_FLAG}'는 예측 결과용 예약 열입니다.")
         _check_unique(self.training_columns, "입력·정답·분할")
@@ -218,7 +223,15 @@ def prepare(cfg: DatasetConfig) -> tuple[pd.DataFrame, dict[str, list[int]], dic
         raise ValueError("결측 정답을 제외한 유효 행이 0개입니다.")
     splits = _partition(frame, cfg)
     train = frame.loc[splits["train"]]
-    _check_fit_rows(cfg, train, "학습 구간")
+    candidates = [train]
+    if cfg.compare_train_below is not None:
+        subset = train[train[cfg.targets[0]] < cfg.compare_train_below]
+        summary["trial_excluded_rows"] = len(train) - len(subset)
+        if subset.empty:
+            raise ValueError("비교 상한 미만에 해당하는 학습 행이 없습니다.")
+        candidates.append(subset)
+    for candidate in candidates:
+        _check_fit_rows(cfg, candidate, "학습 구간")
     if cfg.split.strategy != "predefined":
         summary["target_fractions"] = FRACTIONS
     if cfg.tuning:
@@ -233,7 +246,22 @@ def prepare(cfg: DatasetConfig) -> tuple[pd.DataFrame, dict[str, list[int]], dic
                 "train_test": len(groups["train"] & groups["test"]),
                 "valid_test": len(groups["valid"] & groups["test"]),
             }
-        inner_splits(cfg, train)
+        for candidate in candidates:
+            inner_splits(cfg, candidate)
+    if cfg.selection_folds > 1:
+        from .folds import inner_splits, selection_splits
+        development = frame.loc[splits["train"] + splits["valid"]]
+        folds = selection_splits(cfg, development)
+        summary["selection_folds"] = len(folds)
+        for i, (fit, _) in enumerate(folds, 1):
+            rows = development.iloc[fit]
+            parts = [rows]
+            if cfg.compare_train_below is not None:
+                parts.append(rows[rows[cfg.targets[0]] < cfg.compare_train_below])
+            for part in parts:
+                _check_fit_rows(cfg, part, f"반복 검증 {i}번째 학습 구간")
+                if cfg.tuning:
+                    inner_splits(cfg, part)
     summary.update(
         inputs=cfg.inputs, targets=cfg.targets, valid_rows=len(frame),
         excluded_rows=summary["rows"] - len(frame),

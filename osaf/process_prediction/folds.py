@@ -26,6 +26,37 @@ def _time_splits(training: pd.DataFrame, column: str, n: int):
         yield order[:start], order[start:ends[valid[-1]]]
 
 
+def selection_splits(cfg: DatasetConfig, development: pd.DataFrame) -> list[tuple[np.ndarray, np.ndarray]]:
+    """Folds over training plus validation rows used to choose a candidate.
+
+    Fewer folds are used when there are not enough groups, instants or rows.
+    """
+    strategy = cfg.split.strategy
+    if strategy == "predefined" and not development[cfg.split.column].isin(["train", "valid"]).all():
+        raise ValueError("후보 비교에는 지정된 train, valid 행만 사용할 수 있습니다.")
+    if strategy == "time":
+        times = pd.to_datetime(development[cfg.split.column], format="ISO8601", utc=True)
+        codes, instants = pd.factorize(times, sort=True)
+        n = min(cfg.selection_folds, len(instants) - 1)
+        if n < 2:
+            raise ValueError("반복 검증에는 서로 다른 시각이 3개 이상 필요합니다. selection_folds를 1로 지정하세요.")
+        # Forecast consecutive blocks of the later half, so every fit sees at least half the history.
+        order = np.argsort(codes, kind="stable")
+        ends = np.bincount(codes).cumsum()
+        size = max(1, len(instants) // (2 * n))
+        return [(order[:ends[fit[-1]]], order[ends[fit[-1]]:ends[valid[-1]]])
+                for fit, valid in TimeSeriesSplit(n_splits=n, test_size=size).split(instants)]
+    group = cfg.split.column if strategy == "group" else cfg.tuning.group_column if cfg.tuning else None
+    if group and development[group].isna().any():
+        raise ValueError(f"교차 검증 그룹 열 '{group}'에 결측이 있습니다.")
+    n = min(cfg.selection_folds, development[group].nunique() if group else len(development))
+    if n < 2:
+        raise ValueError("반복 검증에는 서로 다른 행 또는 그룹이 2개 이상 필요합니다. selection_folds를 1로 지정하세요.")
+    if group:
+        return list(GroupKFold(n_splits=n).split(development, groups=development[group]))
+    return list(KFold(n_splits=n, shuffle=True, random_state=SEED).split(development))
+
+
 def early_stop_rows(cfg: DatasetConfig, rows: pd.DataFrame) -> np.ndarray:
     """Positions (about 15%) that decide when a fixed MLP stops. Time and groups stay intact."""
     strategy = cfg.split.strategy
