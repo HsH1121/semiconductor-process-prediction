@@ -9,9 +9,12 @@ from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import OneHotEncoder, StandardScaler
 
 from .dataset import DatasetConfig
+from .xgb import XGBInputs
 
 
-def fit_inputs(cfg: DatasetConfig, frame: pd.DataFrame) -> ColumnTransformer:
+def fit_inputs(cfg: DatasetConfig, frame: pd.DataFrame, name: str) -> ColumnTransformer | XGBInputs:
+    if name == "xgboost":
+        return XGBInputs(cfg.categorical_inputs).fit(frame[cfg.inputs])
     parts = []
     if cfg.numeric_inputs:
         numeric = make_pipeline(SimpleImputer(strategy="median"), StandardScaler())
@@ -33,10 +36,13 @@ def check_size(cfg: DatasetConfig, fit: pd.DataFrame, max_rows: int) -> int:
     return width
 
 
-def transform(cfg: DatasetConfig, encoder: ColumnTransformer, frame: pd.DataFrame,
+def transform(cfg: DatasetConfig, encoder: ColumnTransformer | XGBInputs, frame: pd.DataFrame,
               stage: str, notices: list[str]) -> np.ndarray:
     if cfg.categorical_inputs:
-        categories = encoder.named_transformers_["categorical"][-1].categories_
+        if isinstance(encoder, XGBInputs):
+            categories = [encoder.categories_[c] for c in cfg.categorical_inputs]
+        else:
+            categories = encoder.named_transformers_["categorical"][-1].categories_
         for col, known in zip(cfg.categorical_inputs, categories):
             unseen = frame[col].notna() & ~frame[col].isin(known)
             if unseen.any():

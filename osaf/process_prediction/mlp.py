@@ -1,4 +1,4 @@
-"""공정 예측용 PyTorch MLP. 과적합 방지를 포함한 기본 설정으로 학습한다.
+"""공정 예측용 PyTorch MLP. 기본 설정과 Optuna 튜닝 설정을 함께 둔다.
 
 입력 변환과 정답 표준화는 호출자가 맡는다.
 """
@@ -17,6 +17,14 @@ def _torch():
     except ImportError as exc:
         raise RuntimeError("MLP 학습과 복원에는 PyTorch가 필요합니다. README의 설치 절차를 확인하세요.") from exc
     return torch
+
+
+def _legacy_network(n_inputs: int, n_outputs: int):
+    nn = _torch().nn
+    return nn.Sequential(
+        nn.Linear(n_inputs, 64), nn.Tanh(), nn.Linear(64, 64), nn.Tanh(),
+        nn.Linear(64, n_outputs),
+    ).float()
 
 
 @dataclass
@@ -39,6 +47,7 @@ MAX_EPOCHS, PATIENCE = 1000, 50
 
 
 def default_params() -> dict:
+    """탐색 공간의 한 점이기도 하다. 튜닝의 첫 번째 시도로 쓴다."""
     return {"n_layers": 2, "hidden_size": 64, "activation": "tanh", "learning_rate": 0.003,
             "weight_decay": 0.01, "dropout": 0.1, "loss": "mse"}
 
@@ -52,9 +61,9 @@ def fit_mlp(X, y, device, holdout=None):
         holdout = np.random.default_rng(42).permutation(len(X))[:max(1, round(len(X) * 0.15))]
     rest = np.setdiff1d(np.arange(len(X)), holdout)
     options = dict(max_steps=MAX_EPOCHS, patience=PATIENCE)
-    probe = fit_params(X[rest], y[rest], device, default_params(), **options,
+    probe = fit_tuned(X[rest], y[rest], device, default_params(), **options,
                       validation=(X[holdout], y[holdout]))
-    model = fit_params(X, y, device, default_params(), **options, steps=probe.info["steps"])
+    model = fit_tuned(X, y, device, default_params(), **options, steps=probe.info["steps"])
     if probe.info["iterations"][0] == MAX_EPOCHS:
         model.info["warnings"].append(f"MLP가 최대 {MAX_EPOCHS} 에포크까지 조기 종료되지 않았습니다. 더 학습할 여지가 있습니다.")
     model.info["early_stopping"] = {"fit_rows": len(rest), "holdout_rows": len(holdout),
@@ -62,9 +71,27 @@ def fit_mlp(X, y, device, holdout=None):
     return model
 
 
+def load_legacy(directory: Path, n_inputs: int, n_outputs: int) -> MLP:
+    """2026-12-28 이전의 기본 설정(LBFGS)으로 저장한 실행을 복원한다."""
+    return _restore(_legacy_network(n_inputs, n_outputs), directory)
+
+
 def _restore(network, directory: Path) -> MLP:
     network.load_state_dict(_torch().load(directory / "mlp.pt", map_location="cpu", weights_only=True))
     return MLP(network.eval(), {"devices": ["cpu"], "warnings": []})
+
+
+def suggest_params(trial) -> dict:
+    """Return the complete JSON-compatible parameter set for one trial."""
+    return {
+        "n_layers": trial.suggest_int("n_layers", 1, 3),
+        "hidden_size": trial.suggest_categorical("hidden_size", [32, 64, 128]),
+        "activation": trial.suggest_categorical("activation", ["tanh", "relu"]),
+        "learning_rate": trial.suggest_float("learning_rate", 0.001, 0.02, log=True),
+        "weight_decay": trial.suggest_float("weight_decay", 1e-5, 0.05, log=True),
+        "dropout": trial.suggest_float("dropout", 0.0, 0.35),
+        "loss": trial.suggest_categorical("loss", ["mse", "huber"]),
+    }
 
 
 def _network(n_inputs, n_outputs, params):
@@ -83,7 +110,7 @@ def _network(n_inputs, n_outputs, params):
     return nn.Sequential(*layers).float()
 
 
-def fit_params(X, y, device, params, *, max_steps, patience, validation=None, steps=None):
+def fit_tuned(X, y, device, params, *, max_steps, patience, validation=None, steps=None):
     """Early stopping needs validation rows; a refit uses the frozen epoch count instead."""
     if device not in {"auto", "cpu", "cuda"}:
         raise ValueError(f"지원하지 않는 장치 {device}")
@@ -119,7 +146,7 @@ def fit_params(X, y, device, params, *, max_steps, patience, validation=None, st
     best_loss, checkpoint, best_epoch = float("inf"), None, 0
     batch_size = min(2048, len(X))
     with torch.random.fork_rng(devices=[target.index] if use_gpu else []):
-        # Dropout and minibatch order should not depend on earlier fits.
+        # Dropout and minibatch order should not depend on prior trials.
         torch.random.default_generator.manual_seed(42)
         if use_gpu:
             torch.cuda.manual_seed(42)
@@ -158,5 +185,5 @@ def fit_params(X, y, device, params, *, max_steps, patience, validation=None, st
     })
 
 
-def load_mlp(directory: Path, n_inputs: int, n_outputs: int, params: dict) -> MLP:
+def load_tuned(directory: Path, n_inputs: int, n_outputs: int, params: dict) -> MLP:
     return _restore(_network(n_inputs, n_outputs, params), directory)

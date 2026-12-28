@@ -20,12 +20,28 @@ from sklearn.preprocessing import StandardScaler
 from ..loader import PREDICTION_FLAG
 from .dataset import SEED, DatasetConfig, load_config, prepare, read_inputs
 from .folds import early_stop_rows
-from .mlp import fit_mlp, load_mlp
+from .mlp import fit_mlp, load_legacy, load_tuned
 from .preprocessing import check_size, fit_inputs, transform
+from .xgb import fit_xgb, load_xgb
 
 
-def validate(config_path: Path) -> dict:
+_FROM_CONFIG = object()
+
+
+def _settings(config_path, tuning):
     cfg = load_config(config_path)
+    if tuning is _FROM_CONFIG:
+        return cfg
+    return DatasetConfig.model_validate({**cfg.model_dump(), "tuning": tuning})
+
+
+def fit_model(name: str, x: np.ndarray, y: np.ndarray, device: str, holdout=None):
+    """기본 설정 모델을 학습한다. holdout은 MLP의 조기 종료에만 쓴다."""
+    return fit_mlp(x, y, device, holdout) if name == "mlp" else fit_xgb(x, y, device)
+
+
+def validate(config_path: Path, *, tuning=_FROM_CONFIG) -> dict:
+    cfg = _settings(config_path, tuning)
     frame, split, summary = prepare(cfg)
     summary["train_width"] = check_size(cfg, frame.loc[split["train"]], len(frame))
     return summary
@@ -51,12 +67,30 @@ def _validation_metrics(actual, predicted, cfg, scale):
     return {"score": float(np.mean(normalized)), "per_target": per_target}
 
 
-def _fit(cfg, frame, y_scaled):
-    encoder = fit_inputs(cfg, frame)
+def _fit(cfg, name, frame, y_scaled, *, frozen=None):
+    tuned = cfg.tuning is not None
+    # Search sees only the rows passed here. With a single validation split the refit
+    # receives the winning parameters and number of iterations explicitly.
+    study = None
+    if tuned and frozen is None:
+        from .tuning import search
+        study = search(cfg, name, frame)
+        frozen = study
+    encoder = fit_inputs(cfg, frame, name)
     x = encoder.transform(frame[cfg.inputs])
     start = perf_counter()
-    model = fit_mlp(x, y_scaled, cfg.device, early_stop_rows(cfg, frame))
-    return encoder, model, {**model.info, "seconds": perf_counter() - start, "width": x.shape[1]}
+    if tuned:
+        from .tuning import MODELS
+        model = MODELS[name].fit_tuned(x, y_scaled, cfg.device, frozen["best_params"],
+                                       max_steps=cfg.tuning.max_steps, patience=cfg.tuning.patience,
+                                       steps=frozen["best_steps"])
+    else:
+        model = fit_model(name, x, y_scaled, cfg.device, holdout=early_stop_rows(cfg, frame))
+    info = {**model.info, "seconds": perf_counter() - start, "width": x.shape[1]}
+    if study is not None:
+        info["tuning"] = study
+        info["warnings"] = list(dict.fromkeys(info["warnings"] + study["warnings"]))
+    return encoder, model, info
 
 
 def _original_units(scale, model, x):
@@ -68,8 +102,11 @@ def _json(path: Path, obj: dict) -> None:
     path.write_text(json.dumps(obj, ensure_ascii=False, indent=2, allow_nan=False), encoding="utf-8")
 
 
-def train(config_path: Path, *, runs_dir: Path | None = None) -> Path:
-    cfg = load_config(config_path)
+def train(config_path: Path, *, model: str = "mlp", runs_dir: Path | None = None,
+          tuning=_FROM_CONFIG) -> Path:
+    if model not in {"mlp", "xgboost"}:
+        raise ValueError(f"지원하지 않는 모델 {model}")
+    cfg = _settings(config_path, tuning)
     frame, split, summary = prepare(cfg)
     training = frame.loc[split["train"]]
     check_size(cfg, training, len(frame))
@@ -80,13 +117,13 @@ def train(config_path: Path, *, runs_dir: Path | None = None) -> Path:
     actual = valid[cfg.targets].to_numpy(dtype=float)
     baseline = np.broadcast_to(scale.mean_, actual.shape)
     scores = {"mean": {**_validation_metrics(actual, baseline, cfg, scale.scale_), "devices": [], "seconds": 0.0}}
-    encoder, fitted, info = _fit(cfg, training, y)
+    encoder, fitted, info = _fit(cfg, model, training, y)
     predicted = _original_units(scale, fitted, transform(cfg, encoder, valid, "검증", notices))
-    scores["mlp"] = {**info, "algorithm": "mlp", "train_rows": len(training),
+    scores[model] = {**info, "algorithm": model, "train_rows": len(training),
                      **_validation_metrics(actual, predicted, cfg, scale.scale_)}
     notices.extend(info["warnings"])
     for col in cfg.targets:
-        if scores["mlp"]["per_target"][col]["rmse"] >= scores["mean"]["per_target"][col]["rmse"]:
+        if scores[model]["per_target"][col]["rmse"] >= scores["mean"]["per_target"][col]["rmse"]:
             notices.append(f"{col} · 검증 RMSE가 평균 기준보다 개선되지 않았습니다.")
 
     # The final fit uses all rows outside the test set.
@@ -94,7 +131,7 @@ def train(config_path: Path, *, runs_dir: Path | None = None) -> Path:
     check_size(cfg, combined, len(frame))
     scale = StandardScaler()
     y = scale.fit_transform(combined[cfg.targets])
-    encoder, fitted, info = _fit(cfg, combined, y)
+    encoder, fitted, info = _fit(cfg, model, combined, y, frozen=scores[model].get("tuning"))
     notices.extend(f"재학습 · {msg}" for msg in info["warnings"])
     predicted = _original_units(scale, fitted, transform(cfg, encoder, test, "테스트", notices))
     test_metrics = evaluate(test[cfg.targets].to_numpy(dtype=float), predicted, cfg.targets)
@@ -112,15 +149,16 @@ def train(config_path: Path, *, runs_dir: Path | None = None) -> Path:
         labels = {idx: part for part, indices in split.items() for idx in indices}
         pd.Series(labels, name="split").sort_index().to_csv(folder / "split.csv", index_label="csv_row")
         _json(folder / "metrics.json", {
-            "validation": scores, "winner": "mlp", "selected": "mlp",
+            "validation": scores, "winner": model, "selected": model,
             "test": {"per_target": test_metrics}, "warnings": list(dict.fromkeys(notices)),
         })
         _json(folder / "manifest.json", {
             "format": 1, "created_at": now.isoformat(), "seed": SEED,
             "config": cfg.model_dump(exclude_none=True), "dataset": summary,
-            "winner": "mlp", "selected": "mlp", "refit": info, "refit_rows": len(combined),
+            "winner": model, "selected": model, "tuned": cfg.tuning is not None, "refit": info, "refit_rows": len(combined),
             "versions": {"python": platform.python_version(), **{
-                p: version(p) for p in ("pandas", "numpy", "torch", "scikit-learn", "joblib")
+                p: version(p) for p in ("pandas", "numpy", "torch", "xgboost", "scikit-learn", "joblib")
+                + (("optuna",) if cfg.tuning else ())
             }},
         })
         folder.rename(destination)
@@ -143,7 +181,12 @@ def predict(run_dir: Path, csv_path: Path | None = None) -> tuple[pd.DataFrame, 
         raise ValueError("원-핫 변환 후 5천만 값 초과. 예측 CSV를 나눠 주세요.")
     encoder, scale = joblib.load(run_dir / "preprocess.joblib")
     x = transform(cfg, encoder, frame, "예측", notices)
-    model = load_mlp(run_dir, width, len(cfg.targets), manifest["refit"]["params"])
+    if manifest["winner"] == "xgboost":
+        model = load_xgb(run_dir)
+    elif "n_layers" in manifest["refit"]["params"]:
+        model = load_tuned(run_dir, width, len(cfg.targets), manifest["refit"]["params"])
+    else:
+        model = load_legacy(run_dir, width, len(cfg.targets))
     values = _original_units(scale, model, x)
     if values.shape != (len(frame), len(cfg.targets)) or not np.isfinite(values).all():
         raise ValueError("예측 결과 차원 또는 유한값 검사 실패")

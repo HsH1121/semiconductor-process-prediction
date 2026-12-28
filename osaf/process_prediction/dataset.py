@@ -41,6 +41,20 @@ def _check_unique(names: list[str], role: str) -> None:
         raise ValueError(f"{role} 중복 열: {', '.join(repeated)}")
 
 
+class TuningConfig(_Strict):
+    trials: int = Field(default=20, ge=1, le=200)
+    folds: int = Field(default=3, ge=2, le=10)
+    max_steps: int = Field(default=500, ge=2, le=2000)
+    patience: int = Field(default=30, ge=1)
+    group_column: Name | None = None
+
+    @model_validator(mode="after")
+    def check_budget(self) -> TuningConfig:
+        if self.patience > self.max_steps:
+            raise ValueError("조기 종료 대기 횟수는 최대 학습 횟수 이하여야 합니다.")
+        return self
+
+
 class DatasetConfig(_Strict):
     train_csv: CsvPath
     predict_csv: CsvPath | None = None
@@ -50,6 +64,7 @@ class DatasetConfig(_Strict):
     split: RandomSplit | ColumnSplit = Field(discriminator="strategy")
     device: Literal["auto", "cuda", "cpu"]
     units: dict[Name, Name] = Field(default_factory=dict)
+    tuning: TuningConfig | None = None
 
     @property
     def inputs(self) -> list[str]:
@@ -58,12 +73,16 @@ class DatasetConfig(_Strict):
     @property
     def training_columns(self) -> list[str]:
         extra = [self.split.column] if isinstance(self.split, ColumnSplit) else []
+        if self.tuning and self.tuning.group_column:
+            extra.append(self.tuning.group_column)
         return self.inputs + self.targets + extra
 
     @model_validator(mode="after")
     def check_roles(self) -> DatasetConfig:
         if not self.inputs:
             raise ValueError("입력 열을 하나 이상 지정하세요.")
+        if self.tuning and self.tuning.group_column and self.split.strategy in {"time", "group"}:
+            raise ValueError("시간·그룹 분할은 기존 열을 유지합니다. tuning.group_column을 생략하세요.")
         if PREDICTION_FLAG in self.training_columns:
             raise ValueError(f"'{PREDICTION_FLAG}'는 예측 결과용 예약 열입니다.")
         _check_unique(self.training_columns, "입력·정답·분할")
@@ -202,6 +221,19 @@ def prepare(cfg: DatasetConfig) -> tuple[pd.DataFrame, dict[str, list[int]], dic
     _check_fit_rows(cfg, train, "학습 구간")
     if cfg.split.strategy != "predefined":
         summary["target_fractions"] = FRACTIONS
+    if cfg.tuning:
+        from .folds import inner_splits
+        summary["tuning"] = cfg.tuning.model_dump(exclude_none=True)
+        if cfg.tuning.group_column:
+            # The inner grouping must never silently redefine the user's outer splits.
+            groups = {k: set(frame.loc[v, cfg.tuning.group_column].dropna())
+                      for k, v in splits.items()}
+            summary["group_overlap"] = {
+                "train_valid": len(groups["train"] & groups["valid"]),
+                "train_test": len(groups["train"] & groups["test"]),
+                "valid_test": len(groups["valid"] & groups["test"]),
+            }
+        inner_splits(cfg, train)
     summary.update(
         inputs=cfg.inputs, targets=cfg.targets, valid_rows=len(frame),
         excluded_rows=summary["rows"] - len(frame),

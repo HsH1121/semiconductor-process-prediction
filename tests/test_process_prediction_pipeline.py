@@ -31,14 +31,19 @@ def test_preprocess_only_training(tmp_path, kind):
     training = pd.DataFrame({"x": [1.0, 5.0, np.nan], "tool": ["001", "001", "1"]}, dtype=object)
     new = pd.DataFrame({"x": [999., np.nan], "tool": ["other", np.nan]}, dtype=object)
     training["x"], new["x"] = training["x"].astype(float), new["x"].astype(float)
-    enc = fit_inputs(cfg, training)
-    notices = []
-    x = transform(cfg, enc, new, "예측", notices).astype(float)
-    if cfg.numeric_inputs:
-        assert x[1, 0] == 0 and x[0, 0] > 100
-    if cfg.categorical_inputs:
-        assert len(notices) == 1 and "tool" in notices[0]
-        np.testing.assert_array_equal(x[:, -2:], [[0, 0], [1, 0]])
+    for name in ("xgboost", "mlp"):
+        enc = fit_inputs(cfg, training, name)
+        notices = []
+        x = transform(cfg, enc, new, "예측", notices).astype(float)
+        if cfg.numeric_inputs:
+            if name == "mlp":
+                assert x[1, 0] == 0 and x[0, 0] > 100
+            else:
+                assert x[0, 0] == 999 and x[1, 0] == 3  # median of the training rows
+        if cfg.categorical_inputs:
+            assert len(notices) == 1 and "tool" in notices[0]
+            # The MLP encoder fills a missing category with the mode. XGBoost keeps it all zero.
+            np.testing.assert_array_equal(x[:, -2:], [[0, 0], [name == "mlp", 0]])
 
 
 def test_standardized_score_and_undefined_r2(tmp_path):
@@ -118,3 +123,26 @@ def test_cli_and_saved_predictions_without_training_data(tmp_path, monkeypatch):
     assert pd.read_csv(first.attrs["path"]).is_prediction.all()
     path.write_text("x\n1\n")
     assert main(["process-prediction", "predict", str(run)]) == 1
+
+
+@pytest.mark.parametrize("model", ["mlp", "xgboost"])
+def test_each_model_can_be_tuned_and_reloaded(tmp_path, model):
+    pytest.importorskip("torch")
+    cfg = fixture_config(tmp_path)
+    cfg_path = tmp_path / "data.json"
+    cfg_path.write_text(cfg.model_dump_json(), encoding="utf-8")
+    x = np.random.default_rng(22).normal(size=60)
+    pd.DataFrame({"x": x, "tool": ["A", "B"]*30,
+                  "ts": pd.date_range("2020-01-01", periods=60), "a": 2*x, "b": 1-x}
+                 ).to_csv(cfg.train_csv, index=False)
+    Path(cfg.predict_csv).write_text("tool,x\nA,0.5\n")
+    tuning = {"trials": 2, "folds": 2, "max_steps": 6, "patience": 2}
+    run = pipeline.train(cfg_path, model=model, runs_dir=tmp_path, tuning=tuning)
+    manifest = json.loads((run / "manifest.json").read_text(encoding="utf-8"))
+    metrics = json.loads((run / "metrics.json").read_text(encoding="utf-8"))
+    best = metrics["validation"][model]["tuning"]
+    assert manifest["tuned"] and manifest["winner"] == model
+    # The refit reuses the settings found on the training rows.
+    assert manifest["refit"]["params"] == best["best_params"]
+    assert manifest["refit"]["steps"] == best["best_steps"]
+    assert pipeline.predict(run)[0].shape == (1, 2)
