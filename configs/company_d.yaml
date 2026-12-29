@@ -1,0 +1,48 @@
+# D사: 공개 CMP 센서 기록 (PHM Society 2016 Data Challenge). 먼저 scripts/prepare_company_d.py 실행
+company: c7b1315cd  # 웹의 기업 식별자(해시)와 같아야 그 기업 화면에 보인다
+process: CMP
+data_source: "공개 데이터 1건 — PHM Society 2016 Data Challenge (CMP), 장비 1대. 센서 값의 배율은 비공개"
+
+dataset:
+  path: data/company_d/wafer_stages.csv
+  id_column: WAFER_STAGE   # 한 행 = 웨이퍼 한 장의 A 또는 B 단계
+
+targets:
+  columns: [AVG_REMOVAL_RATE]   # 평균 재료 제거율
+  unit: "공개 단위 미기재"
+
+inputs:
+  categorical_columns: [STAGE]
+  exclude_columns: [WAFER_ID]   # 식별자
+
+split:
+  method: predefined       # 대회가 나눈 그대로: 학습, 중간 평가(검증), 최종 평가(신규)
+  partition_column: PARTITION
+
+features:
+  operators:
+    - {name: drop_constant}
+    - {name: one_hot, params: {columns: [STAGE]}}
+
+model:
+  algorithm: xgboost
+  params: {n_estimators: 400, learning_rate: 0.05, max_depth: 6}
+
+# model과 아래 후보를 신규 구간을 뺀 데이터로 5번 나눠 비교하고, 가장 좋은 것을 본 모델로 쓴다
+selection:
+  folds: 5
+  candidates:
+    - {algorithm: xgboost, tuning: {trials: 20}}
+    - {algorithm: mlp}
+    - {algorithm: mlp, tuning: {trials: 20}}
+
+baselines:
+  - {name: mean, algorithm: mean}
+  - name: linear
+    algorithm: linear
+    params: {alpha: 1.0}
+    operators:
+      - {name: drop_constant}
+      - {name: one_hot, params: {columns: [STAGE]}}
+      - {name: standardize, params: {clip: 5.0}}
+  - {name: raw_random_forest, algorithm: random_forest}

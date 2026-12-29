@@ -9,7 +9,7 @@
 
 - **설정 주도 실행**: 데이터 경로, 타깃, 누수 컬럼, Feature 연산자, 모델을 회사별 YAML에 적습니다.
 - **학습 전 검사**: 없는 컬럼, 타깃·누수 컬럼 사용, 타깃과 상관이 지나치게 높은 입력 등을 발견하면 학습하지 않습니다.
-- **시간순·lot 단위 분할**: 무작위로 섞지 않고, 나중에 들어온 웨이퍼를 예측하는 상황을 평가합니다.
+- **시간순·lot 단위 분할**: 무작위로 섞지 않고, 나중에 들어온 웨이퍼를 예측하는 상황을 평가합니다. 데이터에 학습·검증·평가 구분이 적혀 있으면 그대로 쓸 수 있습니다(`split.method: predefined`).
 - **모델 후보 비교**: XGBoost와 MLP(PyTorch)를 기본 설정과 자동 튜닝(Optuna)으로 학습해, 반복 검증 점수가 가장 좋은 것을 씁니다.
 - **사전·사후 보고서**: 계측 전 예측과, 실측이 나온 뒤의 오차를 보고합니다.
 - **LLM 설정 제안**: LLM은 설정만 제안합니다. 코드를 만들거나 실행하지 않으며, 검사를 통과하고 사람이 승인해야 저장됩니다.
@@ -62,8 +62,9 @@ uv pip install --torch-backend cu130 -r requirements-gpu-win.lock   # 또는 검
 | `configs/company_a.yaml` (`_rs`, `_rho`는 면저항·비저항) | 공개 PVD AlCu v2, [Zenodo 23442538](https://zenodo.org/records/23442538) (Mević et al., ECAI 2025, CC BY 4.0) | `python scripts/download_company_a.py` |
 | `configs/company_b.yaml` | 직접 만든 **합성** PVD 데이터 | `python scripts/generate_company_b.py` |
 | `configs/company_c.yaml` | 공개 BOSCH 플라즈마 식각, [Zenodo 17122442](https://zenodo.org/records/17122442) (CC BY 4.0) | 원본을 브라우저로 받아 `data/company_c/`에 두고 `python scripts/prepare_company_c.py` |
+| `configs/company_d.yaml` | 공개 CMP 센서 기록, [PHM Society 2016 Data Challenge](https://phmsociety.org/wp-content/uploads/2016/05/PHM16DataChallengeCFP.pdf) | 원본 압축을 풀고 `python -m scripts.prepare_company_d <원본폴더>` ([설명](data_preparation/README.md)) |
 
-A·C의 결과는 각각 공개 데이터 1건, B의 결과는 합성 데이터 기준입니다. 실제 양산 라인의 성능을 뜻하지 않습니다.
+A·C·D의 결과는 각각 공개 데이터 1건, B의 결과는 합성 데이터 기준입니다. 실제 양산 라인의 성능을 뜻하지 않습니다.
 A사 데이터의 두께 단위는 원본에 적혀 있지 않습니다.
 
 ## 새 회사·공정 추가
@@ -156,12 +157,13 @@ python -m uvicorn api.main:app --host 127.0.0.1 --port 8000     # http://127.0.0
 ## 폴더 구조
 
 ```
-configs/     회사별 설정
-osaf/        공통 코어 (검사, Feature 연산자, 모델, 보고서, LLM 제안)
-scripts/     데이터 내려받기·생성·전처리
-ui/          Streamlit 화면
-api/, web/   웹 서버와 화면
-tests/       pytest
+configs/            회사별 설정
+osaf/               공통 코어 (검사, Feature 연산자, 모델, 보고서, LLM 제안)
+scripts/            데이터 내려받기·생성·전처리
+data_preparation/   D사 센서 시계열을 학습용 표로 바꾸는 예제
+ui/                 Streamlit 화면
+api/, web/          웹 서버와 화면
+tests/              pytest
 ```
 
 ## 현재 한계

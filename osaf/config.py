@@ -13,6 +13,9 @@ import yaml
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 
+PARTITIONS = {"train": "train", "valid": "valid", "new": "test"}  # 구간 -> split.partition_column에 적는 값
+
+
 class _Strict(BaseModel):
     # 오타 난 키를 조용히 무시하지 않도록 모르는 키는 거부한다.
     model_config = ConfigDict(extra="forbid")
@@ -87,8 +90,10 @@ class RowFilter(_Strict):
 
 class SplitConfig(_Strict):
     # group: group_column(예: lot) 단위 분할 + 그룹을 하나씩 빼는 교차검증
-    method: Literal["time", "random", "group"] = "time"
+    # predefined: partition_column에 적힌 train / valid / test를 그대로 쓴다 (test가 신규 구간)
+    method: Literal["time", "random", "group", "predefined"] = "time"
     group_column: str | None = None
+    partition_column: str | None = None
     # 시간순으로 train / valid / new(=계측 전 '새 웨이퍼' 역할) 비율
     train_fraction: float = 0.7
     valid_fraction: float = 0.1
@@ -100,8 +105,9 @@ class SplitConfig(_Strict):
             raise ValueError("split 비율은 0과 1 사이여야 합니다")
         if self.train_fraction + self.valid_fraction >= 1:
             raise ValueError("train_fraction + valid_fraction < 1 이어야 합니다 (new 구간 필요)")
-        if (self.method == "group") != (self.group_column is not None):
-            raise ValueError("split: method=group 과 group_column 은 함께 써야 합니다")
+        for method, key in (("group", "group_column"), ("predefined", "partition_column")):
+            if (self.method == method) != (getattr(self, key) is not None):
+                raise ValueError(f"split: method={method} 과 {key} 은 함께 써야 합니다")
         return self
 
 

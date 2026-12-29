@@ -67,12 +67,18 @@ def _header(meta: dict, title: str) -> list[str]:
     ]
 
 
+SPLIT_LIMITS = {
+    "time": "시간순 분할이라 미래 구간의 장비 상태 변화가 그대로 오차에 반영된다.",
+    "random": "무작위 분할이라 시간에 따른 장비 상태 변화는 평가하지 못한다.",
+    "predefined": "데이터에 표시된 학습·검증·신규 구분을 그대로 썼다. 구간 사이의 차이는 그 구분을 만든 방식에 달려 있다.",
+}
+
+
 def _split_note(meta: dict) -> str:
     s = meta["split"]
     if s["method"] != "group":
-        return ("- 분할 한계: 시간순 분할이라 미래 구간의 장비 상태 변화가 그대로 오차에 반영된다. "
-                "검증 구간은 한 번만 나눈 값이라 구간에 따른 흔들림은 " + (
-                    "모델 후보 비교의 분할별 점수로 확인한다." if "selection" in meta else "아직 측정하지 않았다."))
+        return f"- 분할 한계: {SPLIT_LIMITS[s['method']]} 검증 구간은 한 번만 나눈 값이라 구간에 따른 흔들림은 " + (
+            "모델 후보 비교의 분할별 점수로 확인한다." if "selection" in meta else "아직 측정하지 않았다.")
     r = s["cv"]["group_rmse"]["model"]
     return (f"- 검증 방식: `{s['group_column']}` {s['train_groups']}개 중 하나씩 빼고 학습해 예측 (검증 행 = 학습 행). "
             f"뺀 그룹별 RMSE 평균 {_f(r['mean'])}, 범위 {_f(r['min'])} ~ {_f(r['max'])}. "
@@ -122,6 +128,8 @@ def write_pre_report(run_dir: str | Path) -> Path:
     vm = meta["valid_metrics"]
     names = list(vm)
     ref = _ref_baseline(names)
+    spans = [f"{label} {s[f'{k}_rows']}행" + (f" {s[f'{k}_time']}" if s[f"{k}_time"] else "")
+             for k, label in (("train", "학습"), ("valid", "검증"), ("new", "신규(예측 대상)"))]
 
     L = _header(meta, "사전 보고서 (계측 전 예측)")
     L += [
@@ -133,7 +141,7 @@ def write_pre_report(run_dir: str | Path) -> Path:
         f"- 결측이 있는 입력 컬럼 {p['columns_with_missing']}개, 50% 이상 결측 {len(p['columns_missing_ge_50pct'])}개, 상수 컬럼 {len(p['constant_columns'])}개",
         f"- 입력에 결측이 하나라도 있는 행: {p['rows_with_any_missing_input']} / {p['rows']}",
         f"- 타깃 분포(학습): 평균 {p['target_summary']['mean']}, 표준편차 {p['target_summary']['std']}, 범위 {p['target_summary']['min']} ~ {p['target_summary']['max']}",
-        f"- 분할: {s['method']} — 학습 {s['train_rows']}행 {s['train_time'] or ''}, 검증 {s['valid_rows']}행 {s['valid_time'] or ''}, 신규(예측 대상) {s['new_rows']}행 {s['new_time'] or ''}",
+        f"- 분할: {s['method']} — {', '.join(spans)}",
         _split_note(meta),
     ]
     if meta["row_filter_log"]:
@@ -187,13 +195,13 @@ def write_pre_report(run_dir: str | Path) -> Path:
         "",
         f"미리보기 (앞 {c['report']['preview_rows']}개, 전체는 `predictions.csv`):",
         "",
-        f"| {idc} | {tc or ''} | 예측 평균 | 최소 지점 | 최대 지점 | 범위 밖 입력 수 |",
-        "|---|---|---:|---:|---:|---:|",
+        f"| {idc} | " + (f"{tc} | " if tc else "") + "예측 평균 | 최소 지점 | 최대 지점 | 범위 밖 입력 수 |",
+        "|---|" + ("---|" if tc else "") + "---:|---:|---:|---:|",
     ]
     for _, r in mp.head(c["report"]["preview_rows"]).iterrows():
         v = r[pc].astype(float)
         warn = " ⚠" if r["ood_input_count"] >= thr else ""
-        L.append(f"| {r[idc]} | {r[tc] if tc else ''} | {_f(v.mean())} | {_f(v.min())} | {_f(v.max())} | {int(r['ood_input_count'])}{warn} |")
+        L.append(f"| {r[idc]} | " + (f"{r[tc]} | " if tc else "") + f"{_f(v.mean())} | {_f(v.min())} | {_f(v.max())} | {int(r['ood_input_count'])}{warn} |")
     if c["targets"].get("layout"):
         n = min(3, len(mp))
         cells = [mp[pc].mean().to_numpy()] + [mp[pc].iloc[i].to_numpy(float) for i in range(n)]
@@ -263,7 +271,7 @@ def write_post_report(run_dir: str | Path, measured_path: str | Path | None = No
         "## 대상",
         "",
         f"- 사전 예측한 신규 웨이퍼 {len(new_ids)}개 중 실측이 확인된 {len(measured)}개, 품질 필터 등으로 제외 {excluded}개 → 평가 {len(good)}개",
-        f"- 신규 구간: {meta['split']['new_time']}",
+        f"- 신규 구간: {meta['split']['new_time'] or '시간 컬럼 없음'}",
         "",
         "## 실측 대비 성능 (지점 평균)",
         "",
