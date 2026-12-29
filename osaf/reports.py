@@ -76,6 +76,16 @@ def _split_note(s: dict) -> str:
             f"신규는 시간상 뒤쪽 {s['new_groups']}개 그룹이다. 그룹 수가 적어 수치가 크게 흔들릴 수 있다.")
 
 
+def _training_note(model: dict) -> list[str]:
+    t = model.get("training")
+    if not t:
+        return []
+    note = f"- 본 모델 학습: {t['device']}에서 {t['epochs']} epoch"
+    if t["stopped_early"] is False:
+        note += " (최대 epoch까지 오차가 줄었다. `max_epochs`를 늘리면 더 나아질 수 있다)"
+    return [note, ""]
+
+
 def write_pre_report(run_dir: str | Path) -> Path:
     run_dir = Path(run_dir)
     meta = json.loads((run_dir / "metadata.json").read_text(encoding="utf-8"))
@@ -125,6 +135,7 @@ def write_pre_report(run_dir: str | Path) -> Path:
         L.append(f"  - [{w['code']}] {w['message']}")
 
     L += ["", "## 성능 (검증 구간, 지점 평균)", ""]
+    L += _training_note(meta.get("model") or {})  # 예전 run 에는 이 항목이 없다
     L += _metrics_table(vm, ref)
     L += ["", "<details><summary>지점별 검증 성능</summary>", ""]
     L += _per_target_table(vm, targets, names)
