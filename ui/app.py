@@ -68,6 +68,15 @@ def show_wafers(prof: pd.DataFrame, meta: dict, title: str) -> None:
                              error_column=error_column, error_limit=limit if error_column else None))
 
 
+def selection_section(sel: dict) -> None:
+    st.subheader("모델 후보 비교")
+    st.caption(f"신규 구간을 뺀 {sel['rows']:,}행을 {len(sel['folds'])}번 나눠 모든 후보를 같은 행에서 검증했습니다. "
+               "점수는 타깃별 RMSE를 표준편차로 나눈 평균이며 낮을수록 좋고, 1이면 평균만 예측한 수준입니다.")
+    table = data.selection_frame(sel)
+    digits = {c: "{:.4f}" for c in table.columns if c == "점수" or c.startswith("분할")}
+    st.dataframe(table.style.format({**digits, "RMSE 평균": "{:.4g}", "시간(초)": "{:.0f}"}), hide_index=True, width="stretch")
+
+
 def metric_section(metrics: dict, targets: list[str]) -> None:
     colors = {n: PALETTE[i % len(PALETTE)] for i, n in enumerate(metrics)}
     table = data.metrics_frame(metrics)
@@ -277,6 +286,7 @@ def tab_glance(run_dir: Path, meta: dict, runs: list[Path]) -> None:
 
 def tab_overview(meta: dict) -> None:
     c, s, p = meta["config"], meta["split"], meta["profile"]
+    model = meta.get("model") or c["model"]  # 예전 run 에는 학습한 모델 기록이 없다
     a, b, d, e = st.columns(4)
     a.metric("학습 행", f"{s['train_rows']:,}")
     b.metric("검증 행", f"{s['valid_rows']:,}")
@@ -284,6 +294,7 @@ def tab_overview(meta: dict) -> None:
     e.metric("모델 입력 Feature", len(meta["feature_columns"]["model"]))
     st.markdown(
         f"- 모델 버전: `{meta['model_version']}`\n"
+        f"- 본 모델: {model['algorithm']} `{model['params']}`{' (자동 튜닝)' if model.get('tuning') else ''}\n"
         f"- 실행 일시(UTC): {meta['created_at']}\n"
         f"- 타깃: {len(meta['targets'])}개 지점, 단위 {c['targets']['unit']}"
     )
@@ -428,7 +439,7 @@ def tab_execute() -> None:
     train = b.button("학습·예측 실행 (run)", type="primary", width="stretch")
     if check or train:
         args = ("validate", str(cfg)) if check else ("run", str(cfg), "--runs-dir", str(data.runs_dir()))
-        with st.spinner("실행 중입니다. 학습은 1분 안팎 걸릴 수 있습니다."):
+        with st.spinner("실행 중입니다. 학습은 1분 안팎, 후보를 비교하는 설정(selection)은 10분 넘게 걸릴 수 있습니다."):
             code, out = data.run_cli(*args)
         st.session_state["last_output"] = (code, out)
         if train and not code:
@@ -501,6 +512,9 @@ def main() -> None:
     with tabs[0]:
         tab_overview(meta)
     with tabs[1]:
+        if meta.get("selection"):
+            selection_section(meta["selection"])
+            st.subheader("본 모델과 기준선")
         st.caption("검증 구간 성능 (지점 평균)")
         metric_section(meta["valid_metrics"], meta["targets"])
     with tabs[2]:

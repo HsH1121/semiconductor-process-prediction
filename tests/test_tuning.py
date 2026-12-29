@@ -122,7 +122,7 @@ def test_group_validation_uses_tuned_params(tmp_path, toy, monkeypatch):
     rd = run(write_cfg(tmp_path, d), tmp_path / "runs")
     meta = json.loads((rd / "metadata.json").read_text(encoding="utf-8"))
     assert used == [meta["model"]["params"]] * 4  # 최종 모델 1 + 그룹 3개
-    assert "검증 그룹도 튜닝에 쓰였으므로" in (rd / "pre_report.md").read_text(encoding="utf-8")
+    assert "검증 행도 본 모델을 고르는 데 쓰였으므로" in (rd / "pre_report.md").read_text(encoding="utf-8")
 
 
 def test_tuning_settings_are_checked(toy, tmp_path):

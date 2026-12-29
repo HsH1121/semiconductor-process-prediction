@@ -91,7 +91,7 @@ def propose_features(cfg: CompanyConfig, proposer: FeatureProposer,
         errors += _errors(validate(_with_operators(cfg, specs), df).issues)
     if not errors:
         # 학습 구간에서 실제로 실행해 연산자 조합 오류(숫자가 아닌 컬럼, 결측 등)를 잡는다.
-        runs = [(cfg.model.algorithm, specs)]
+        runs = [(c.algorithm, specs) for c in cfg.candidates().values()]
         runs += [(b.algorithm, specs) for b in cfg.baselines if b.operators is None]
         try:
             Z = FeaturePipeline(specs).fit_transform(train[inputs])

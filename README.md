@@ -10,12 +10,12 @@
 - **설정 주도 실행**: 데이터 경로, 타깃, 누수 컬럼, Feature 연산자, 모델을 회사별 YAML에 적습니다.
 - **학습 전 검사**: 없는 컬럼, 타깃·누수 컬럼 사용, 타깃과 상관이 지나치게 높은 입력 등을 발견하면 학습하지 않습니다.
 - **시간순·lot 단위 분할**: 무작위로 섞지 않고, 나중에 들어온 웨이퍼를 예측하는 상황을 평가합니다.
-- **모델 선택**: XGBoost, MLP(PyTorch), RandomForest, Ridge 중에서 YAML로 고릅니다. XGBoost와 MLP는 파라미터를 자동으로 찾을 수 있습니다.
+- **모델 후보 비교**: XGBoost와 MLP(PyTorch)를 기본 설정과 자동 튜닝(Optuna)으로 학습해, 반복 검증 점수가 가장 좋은 것을 씁니다.
 - **사전·사후 보고서**: 계측 전 예측과, 실측이 나온 뒤의 오차를 보고합니다.
 - **LLM 설정 제안**: LLM은 설정만 제안합니다. 코드를 만들거나 실행하지 않으며, 검사를 통과하고 사람이 승인해야 저장됩니다.
 
 ```
-YAML 설정 → 데이터 읽기 → 검사 → Feature 연산자 → 학습(본 모델 + 기준선) → 평가 → 사전 예측 → 보고서
+YAML 설정 → 데이터 읽기 → 검사 → Feature 연산자 → 후보 비교 → 학습(본 모델 + 기준선) → 평가 → 사전 예측 → 보고서
 ```
 
 ## 시작하기
@@ -28,12 +28,12 @@ python -m pytest -q                              # 실제 데이터 없이 합�
 
 python scripts/download_company_a.py             # A사 공개 데이터 내려받기 (약 15 MB, MD5 확인)
 python -m osaf validate configs/company_a.yaml   # 설정·데이터 검사
-python -m osaf run configs/company_a.yaml        # 학습, 평가, 사전 예측, 사전 보고서
+python -m osaf run configs/company_a.yaml        # 후보 비교, 학습, 평가, 사전 예측, 사전 보고서 (10분 남짓)
 python -m osaf post-report runs/<run_id>         # 실측 대비 사후 보고서
 python -m osaf operators                         # 사용할 수 있는 연산자·알고리즘 목록
 ```
 
-PyTorch는 `algorithm: mlp`를 쓸 때만 필요합니다. NVIDIA GPU로 학습하려면 CUDA용 PyTorch를 먼저 설치합니다.
+저장소의 설정은 MLP도 후보로 비교하므로 PyTorch를 함께 설치합니다. NVIDIA GPU로 학습하려면 CUDA용 PyTorch를 먼저 설치합니다.
 
 ```bash
 pip install torch --index-url https://download.pytorch.org/whl/cu130
@@ -44,14 +44,14 @@ uv pip install --torch-backend cu130 -r requirements-gpu-win.lock   # 또는 검
 
 | 파일 | 내용 |
 |---|---|
-| `pre_report.md` | 데이터 요약, Feature 설정, 검증 성능(기준선 비교), 신규 웨이퍼 예측 |
+| `pre_report.md` | 데이터 요약, Feature 설정, 후보 비교, 검증 성능(기준선 비교), 신규 웨이퍼 예측 |
 | `predictions.csv` | 신규 웨이퍼 예측값 (`is_prediction=True`, 모델 버전, run ID 포함) |
 | `post_report.md` | 실측과 예측 비교, 지점별 오차, 오차가 큰 웨이퍼 |
 | `retrain_candidates.csv` | 재학습 후보. 실측값만 사용 |
 | `metadata.json` | 설정, 데이터 MD5, 분할 정보, 검사 기록, 검증 지표 |
 | `models.joblib` | 학습한 모델 |
 
-실행 결과 예시는 `example_run/`에 있습니다.
+실행 결과 예시는 `example_run/`에 있습니다(후보 비교를 넣기 전에 실행한 결과).
 
 ## 데이터
 
@@ -96,6 +96,27 @@ model:
 
 학습 구간 안에서만 교차검증하며, 시간순·lot 분할이면 그 순서와 lot을 지켜 나눕니다. 트리 수와 epoch도 조기 종료로 함께 정합니다.
 찾은 값은 사전 보고서에 나오고, `params`에 옮겨 적으면 튜닝 없이 같은 모델을 학습합니다.
+
+### 후보 비교
+
+`selection`을 적으면 `model`과 후보를 비교해 가장 좋은 것을 본 모델로 씁니다. 적지 않으면 `model`만 학습합니다.
+저장소의 설정은 XGBoost와 MLP를 각각 기본 설정과 튜닝 설정으로 비교합니다.
+
+```yaml
+selection:
+  folds: 5
+  candidates:                                    # model은 항상 첫 번째 후보
+    - {algorithm: xgboost, tuning: {trials: 20}}
+    - {algorithm: mlp}
+    - {algorithm: mlp, tuning: {trials: 20}}
+```
+
+1. 신규 구간을 뺀 데이터를 5번 나눠 모든 후보를 같은 행에서 검증합니다. 튜닝 후보는 나눌 때마다 학습 쪽 행만으로 다시 탐색합니다.
+2. 타깃별 RMSE를 표준편차로 나눈 점수가 가장 낮은 후보를 고릅니다. 같으면 먼저 적은 후보입니다.
+3. 고른 모델과 기준선을 학습·검증 구간 전체로 다시 학습해 신규 구간을 예측합니다.
+
+신규 구간은 선택에 쓰지 않으므로 실제 성능은 사후 보고서에서 확인합니다.
+A사 데이터(4,154행, 타깃 17개)는 10분 남짓, C사(75행, 89개)는 4분쯤 걸립니다(6코어 CPU, RTX 4070 SUPER). 후보나 `trials`를 줄이면 빨라집니다.
 
 ## LLM 설정 제안 (선택)
 
@@ -146,6 +167,6 @@ tests/       pytest
 ## 현재 한계
 
 - 모델 성능 목표를 아직 달성하지 못했습니다. 목표 수치도 확정 전입니다.
-- C사의 새 lot에서는 모델이 단순 기준선(처리 순서)보다 못했습니다.
+- C사의 새 lot에서는 모델이 단순 기준선(처리 순서)과 비슷한 수준입니다.
 - 학습 범위를 벗어난 입력 경고는 오차가 큰 웨이퍼를 가려내지 못합니다.
 - MLflow, 작업 큐 같은 운영 기능은 없습니다.

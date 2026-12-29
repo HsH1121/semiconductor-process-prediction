@@ -76,7 +76,8 @@ def create_pre_report(base: Path, meta: dict, csv_text: str, runs_root: Path) ->
     load_plugins(cfg)
     data = Path(meta["data_file"])
     train = load_measured(cfg, data if data.is_absolute() else ROOT / data)  # 범위 밖 입력 경고의 기준
-    X_tr = train.loc[train[idc].isin(meta["split"]["train_ids"]), inputs]
+    learned = meta["split"].get("refit_ids") or meta["split"]["train_ids"]
+    X_tr = train.loc[train[idc].isin(learned), inputs]
     if X_tr.empty:
         raise FileNotFoundError("학습 데이터에서 학습 구간 행을 찾을 수 없습니다.")
 

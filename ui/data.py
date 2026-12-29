@@ -71,6 +71,15 @@ def metrics_frame(metrics: dict[str, dict]) -> pd.DataFrame:
     )
 
 
+def selection_frame(sel: dict) -> pd.DataFrame:
+    """모델 후보 비교 표. 점수가 좋은 순서다."""
+    rows = [{"후보": name, "선택": "✅" if name == sel["selected"] else "", "점수": r["score"],
+             "RMSE 평균": sum(r["fold_rmse"]) / len(r["fold_rmse"]),
+             **{f"분할 {i}": v for i, v in enumerate(r["fold_scores"], 1)}, "시간(초)": r["seconds"]}
+            for name, r in sel["candidates"].items()]
+    return pd.DataFrame(rows).sort_values("점수", ignore_index=True)
+
+
 def per_target_frame(metrics: dict[str, dict], targets: list[str], key: str) -> pd.DataFrame:
     """긴 형식: 모델 × 지점."""
     return pd.DataFrame(

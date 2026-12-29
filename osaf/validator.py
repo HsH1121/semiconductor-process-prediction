@@ -147,7 +147,8 @@ def validate(cfg: CompanyConfig, df: pd.DataFrame) -> ValidationResult:
     for b in cfg.baselines:
         if b.operators is not None:
             _check_operators(b.operators, f"baselines/{b.name}", cfg, cols, tset, issues)
-    for where, spec in [("model", cfg.model)] + [(f"baselines/{b.name}", b) for b in cfg.baselines]:
+    models = [("model", cfg.model)] + [(f"selection/{c.name}", c) for c in (cfg.selection.candidates if cfg.selection else [])]
+    for where, spec in models + [(f"baselines/{b.name}", b) for b in cfg.baselines]:
         try:
             get_algorithm(spec.algorithm).build(spec.params)
         except KeyError as e:
@@ -156,12 +157,13 @@ def validate(cfg: CompanyConfig, df: pd.DataFrame) -> ValidationResult:
             issues.append(Issue("error", "bad_model_params", f"{where}/{spec.algorithm}: {_messages(e)}"))
         except (TypeError, ImportError) as e:
             issues.append(Issue("error", "bad_model_params", f"{where}/{spec.algorithm}: {e}"))
-    if cfg.model.tuning:
+    if tuned := [(where, spec.algorithm) for where, spec in models if spec.tuning]:
         from .tuning import TUNERS
 
-        if cfg.model.algorithm not in TUNERS:
-            issues.append(Issue("error", "not_tunable",
-                                f"model: '{cfg.model.algorithm}'은 튜닝을 지원하지 않습니다 (지원: {', '.join(TUNERS)})"))
+        for where, name in tuned:
+            if name not in TUNERS:
+                issues.append(Issue("error", "not_tunable",
+                                    f"{where}: '{name}'은 튜닝을 지원하지 않습니다 (지원: {', '.join(TUNERS)})"))
         if not importlib.util.find_spec("optuna"):
             issues.append(Issue("error", "missing_package", "tuning에는 optuna가 필요합니다 (pip install -r requirements.txt)"))
 

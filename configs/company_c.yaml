@@ -28,9 +28,17 @@ features:
     - {name: one_hot, params: {columns: [cond_target]}}
     - {name: standardize, params: {clip: 5.0}}
 
-model:        # 본 모델은 모든 회사에서 XGBoost. 트리 수·깊이만 웨이퍼 수에 맞춰 작게
+model:        # 트리 수·깊이를 웨이퍼 수에 맞춰 작게
   algorithm: xgboost
   params: {n_estimators: 100, learning_rate: 0.05, max_depth: 3}
+
+# model과 아래 후보를 신규 구간을 뺀 데이터로 5번 나눠 비교하고, 가장 좋은 것을 본 모델로 쓴다
+selection:
+  folds: 5
+  candidates:
+    - {algorithm: xgboost, tuning: {trials: 20}}
+    - {algorithm: mlp}
+    - {algorithm: mlp, tuning: {trials: 20}}
 
 baselines:
   - {name: mean, algorithm: mean}

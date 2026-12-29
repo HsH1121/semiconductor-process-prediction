@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import logging
 import sys
 
 from .config import load_config
@@ -53,6 +54,8 @@ def main(argv: list[str] | None = None) -> int:
     if a.cmd == "run":
         from .experiment import run
 
+        logging.basicConfig(format="%(message)s")
+        logging.getLogger("osaf").setLevel(logging.INFO)  # 후보 비교는 오래 걸리므로 진행 상황을 보여 준다
         out = run(load_config(a.config), a.runs_dir)
         print(f"완료: {out}\n사전 보고서: {out / 'pre_report.md'}")
         return 0

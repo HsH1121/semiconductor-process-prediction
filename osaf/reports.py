@@ -50,6 +50,7 @@ def _ref_baseline(names: list[str]) -> str | None:
 
 def _header(meta: dict, title: str) -> list[str]:
     c = meta["config"]
+    algorithm = (meta.get("model") or c["model"])["algorithm"]  # 후보를 비교했으면 설정과 다를 수 있다
     return [
         f"# {title}",
         "",
@@ -58,7 +59,7 @@ def _header(meta: dict, title: str) -> list[str]:
         f"- 회사 / 공정: {c['company']} / {c['process']}",
         f"- run ID: `{meta['run_id']}`",
         f"- 실행 일시(UTC): {meta['created_at']}",
-        f"- 모델 버전: `{meta['model_version']}` (알고리즘 {c['model']['algorithm']}, 설정 해시 {meta['config_hash']})",
+        f"- 모델 버전: `{meta['model_version']}` (알고리즘 {algorithm}, 설정 해시 {meta['config_hash']})",
         f"- 데이터 출처: {c['data_source']}",
         f"- 데이터 파일 MD5: `{meta['data_md5']}`",
         f"- 타깃 단위: {c['targets']['unit']}",
@@ -66,30 +67,49 @@ def _header(meta: dict, title: str) -> list[str]:
     ]
 
 
-def _split_note(s: dict) -> str:
+def _split_note(meta: dict) -> str:
+    s = meta["split"]
     if s["method"] != "group":
         return ("- 분할 한계: 시간순 분할이라 미래 구간의 장비 상태 변화가 그대로 오차에 반영된다. "
-                "검증 구간은 한 번만 나눈 값이라 구간에 따른 흔들림은 아직 측정하지 않았다.")
+                "검증 구간은 한 번만 나눈 값이라 구간에 따른 흔들림은 " + (
+                    "모델 후보 비교의 분할별 점수로 확인한다." if "selection" in meta else "아직 측정하지 않았다."))
     r = s["cv"]["group_rmse"]["model"]
     return (f"- 검증 방식: `{s['group_column']}` {s['train_groups']}개 중 하나씩 빼고 학습해 예측 (검증 행 = 학습 행). "
             f"뺀 그룹별 RMSE 평균 {_f(r['mean'])}, 범위 {_f(r['min'])} ~ {_f(r['max'])}. "
             f"신규는 시간상 뒤쪽 {s['new_groups']}개 그룹이다. 그룹 수가 적어 수치가 크게 흔들릴 수 있다.")
 
 
-def _model_note(model: dict, grouped: bool) -> list[str]:
-    """본 모델의 파라미터를 어떻게 정했고 얼마나 학습했는지. 예전 run 에는 이 기록이 없다."""
-    lines = []
+def _selection_section(sel: dict) -> list[str]:
+    L = [
+        "", "## 성능 (모델 후보 비교)", "",
+        f"- 신규 구간을 뺀 {sel['rows']}행을 {len(sel['folds'])}번 나눠 모든 후보를 같은 행에서 검증했다. 튜닝 후보는 나눌 때마다 학습 쪽 행만으로 다시 탐색했다.",
+        "- 점수: 타깃별 RMSE를 학습 행의 표준편차로 나눈 평균(1이면 평균만 예측한 수준). 분할별 점수를 기하평균하며 낮을수록 좋다.",
+        f"- 선택: `{sel['selected']}`", "",
+        "| 후보 | 점수 | RMSE 평균 | 분할별 점수 | 시간(초) |", "|---|---:|---:|---|---:|",
+    ]
+    for name, r in sorted(sel["candidates"].items(), key=lambda x: x[1]["score"]):
+        mark = " (선택)" if name == sel["selected"] else ""
+        L.append(f"| {name}{mark} | {_f(r['score'])} | {_f(float(np.mean(r['fold_rmse'])))} | "
+                 f"{', '.join(_f(v, 3) for v in r['fold_scores'])} | {r['seconds']:.0f} |")
+    return L
+
+
+def _model_note(meta: dict) -> list[str]:
+    """본 모델을 어떻게 정하고 얼마나 학습했는지. 예전 run 에는 이 기록이 없다."""
+    model, s, lines = meta.get("model") or {}, meta["split"], []
     if t := model.get("tuning"):
         lines += [
             f"- 튜닝: {t['trials']}회 시도 (중단 {t['pruned']}, 실패 {t['failed']}), 학습 행 안의 {t['folds']}분할 교차검증 점수 "
             f"{'-' if t['first_score'] is None else _f(t['first_score'])} → {_f(t['score'])} (타깃별 RMSE/표준편차의 평균, 낮을수록 좋음)",
             f"- 찾은 파라미터: `{json.dumps(model['params'], ensure_ascii=False)}`. 설정의 `params`에 옮겨 적으면 튜닝 없이 같은 모델을 학습한다.",
         ]
-        if grouped:
-            lines.append("- 검증 그룹도 튜닝에 쓰였으므로 아래 검증 수치는 조금 낙관적일 수 있다.")
     if t := model.get("training"):
         lines.append(f"- 본 모델 학습: {t['device']}에서 {t['epochs']} epoch" + (
             " (최대 epoch까지 오차가 줄었다. `max_epochs`를 늘리면 더 나아질 수 있다)" if t["stopped_early"] is False else ""))
+    if "selection" in meta or (model.get("tuning") and s["method"] == "group"):
+        lines.append("- 검증 행도 본 모델을 고르는 데 쓰였으므로 아래 수치는 조금 낙관적일 수 있다. 실제 오차는 신규 구간의 사후 보고서로 확인한다.")
+    if "refit_ids" in s:
+        lines.append(f"- 신규 구간은 학습·검증 구간을 합친 {len(s['refit_ids'])}행으로 다시 학습한 모델로 예측했다. 기준선도 같다.")
     return lines + [""] if lines else []
 
 
@@ -114,7 +134,7 @@ def write_pre_report(run_dir: str | Path) -> Path:
         f"- 입력에 결측이 하나라도 있는 행: {p['rows_with_any_missing_input']} / {p['rows']}",
         f"- 타깃 분포(학습): 평균 {p['target_summary']['mean']}, 표준편차 {p['target_summary']['std']}, 범위 {p['target_summary']['min']} ~ {p['target_summary']['max']}",
         f"- 분할: {s['method']} — 학습 {s['train_rows']}행 {s['train_time'] or ''}, 검증 {s['valid_rows']}행 {s['valid_time'] or ''}, 신규(예측 대상) {s['new_rows']}행 {s['new_time'] or ''}",
-        _split_note(s),
+        _split_note(meta),
     ]
     if meta["row_filter_log"]:
         L.append("- 학습·검증에서 제외한 행: " + ", ".join(
@@ -141,8 +161,10 @@ def write_pre_report(run_dir: str | Path) -> Path:
     for w in warns[:10]:
         L.append(f"  - [{w['code']}] {w['message']}")
 
+    if sel := meta.get("selection"):
+        L += _selection_section(sel)
     L += ["", "## 성능 (검증 구간, 지점 평균)", ""]
-    L += _model_note(meta.get("model") or {}, s["method"] == "group")
+    L += _model_note(meta)
     L += _metrics_table(vm, ref)
     L += ["", "<details><summary>지점별 검증 성능</summary>", ""]
     L += _per_target_table(vm, targets, names)
