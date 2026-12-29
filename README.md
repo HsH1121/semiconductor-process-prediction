@@ -62,8 +62,9 @@ uv pip install --torch-backend cu130 -r requirements-gpu-win.lock   # 또는 검
 | `configs/company_a.yaml` (`_rs`, `_rho`는 면저항·비저항) | 공개 PVD AlCu v2, [Zenodo 23442538](https://zenodo.org/records/23442538) (Mević et al., ECAI 2025, CC BY 4.0) | `python scripts/download_company_a.py` |
 | `configs/company_b.yaml` | 직접 만든 **합성** PVD 데이터 | `python scripts/generate_company_b.py` |
 | `configs/company_c.yaml` | 공개 BOSCH 플라즈마 식각, [Zenodo 17122442](https://zenodo.org/records/17122442) (CC BY 4.0) | 원본을 브라우저로 받아 `data/company_c/`에 두고 `python scripts/prepare_company_c.py` |
+| `configs/company_d.yaml` | 공개 CMP 센서 기록, [PHM Society 2016 Data Challenge](https://phmsociety.org/wp-content/uploads/2016/05/PHM16DataChallengeCFP.pdf) | 원본 압축을 풀고 `python -m scripts.prepare_company_d <원본폴더>` ([설명](data_preparation/README.md)) |
 
-A·C의 결과는 각각 공개 데이터 1건, B의 결과는 합성 데이터 기준입니다. 실제 양산 라인의 성능을 뜻하지 않습니다.
+A·C·D의 결과는 각각 공개 데이터 1건, B의 결과는 합성 데이터 기준입니다. 실제 양산 라인의 성능을 뜻하지 않습니다.
 A사 데이터의 두께 단위는 원본에 적혀 있지 않습니다.
 
 ## 새 회사·공정 추가
@@ -156,12 +157,13 @@ python -m uvicorn api.main:app --host 127.0.0.1 --port 8000     # http://127.0.0
 ## 폴더 구조
 
 ```
-configs/     회사별 설정
-osaf/        공통 코어 (검사, Feature 연산자, 모델, 보고서, LLM 제안)
-scripts/     데이터 내려받기·생성·전처리
-ui/          Streamlit 화면
-api/, web/   웹 서버와 화면
-tests/       pytest
+configs/            회사별 설정
+osaf/               공통 코어 (검사, Feature 연산자, 모델, 보고서, LLM 제안)
+scripts/            데이터 내려받기·생성·전처리
+data_preparation/   D사 센서 시계열을 학습용 표로 바꾸는 예제
+ui/                 Streamlit 화면
+api/, web/          웹 서버와 화면
+tests/              pytest
 ```
 
 ## 현재 한계
