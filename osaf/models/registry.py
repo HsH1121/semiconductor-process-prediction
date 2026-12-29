@@ -8,6 +8,8 @@ from sklearn.dummy import DummyRegressor
 from sklearn.ensemble import RandomForestRegressor
 from sklearn.linear_model import Ridge
 
+from .mlp import MLPRegressor
+
 
 @dataclass(frozen=True)
 class Algorithm:
@@ -63,3 +65,5 @@ register_algorithm(Algorithm("linear", lambda p: Ridge(**{"alpha": 1.0, **p}), F
                              "Ridge 선형회귀 (기준선, standardize 연산자와 함께 사용)"))
 register_algorithm(Algorithm("random_forest", _rf, True, "sklearn RandomForest 다중 출력 회귀"))
 register_algorithm(Algorithm("xgboost", _xgb, True, "XGBoost 다중 출력 회귀 (hist)"))
+register_algorithm(Algorithm("mlp", lambda p: MLPRegressor(**p), False,
+                             "PyTorch MLP 다중 출력 회귀 (표준화·조기 종료 포함, impute 연산자와 함께 사용)"))

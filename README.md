@@ -10,11 +10,12 @@
 - **설정 주도 실행**: 데이터 경로, 타깃, 누수 컬럼, Feature 연산자, 모델을 회사별 YAML에 적습니다.
 - **학습 전 검사**: 없는 컬럼, 타깃·누수 컬럼 사용, 타깃과 상관이 지나치게 높은 입력 등을 발견하면 학습하지 않습니다.
 - **시간순·lot 단위 분할**: 무작위로 섞지 않고, 나중에 들어온 웨이퍼를 예측하는 상황을 평가합니다.
+- **모델 선택**: XGBoost, MLP(PyTorch), RandomForest, Ridge 중에서 YAML로 고릅니다.
 - **사전·사후 보고서**: 계측 전 예측과, 실측이 나온 뒤의 오차를 보고합니다.
 - **LLM 설정 제안**: LLM은 설정만 제안합니다. 코드를 만들거나 실행하지 않으며, 검사를 통과하고 사람이 승인해야 저장됩니다.
 
 ```
-YAML 설정 → 데이터 읽기 → 검사 → Feature 연산자 → 학습(XGBoost + 기준선) → 평가 → 사전 예측 → 보고서
+YAML 설정 → 데이터 읽기 → 검사 → Feature 연산자 → 학습(본 모델 + 기준선) → 평가 → 사전 예측 → 보고서
 ```
 
 ## 시작하기
@@ -30,6 +31,13 @@ python -m osaf validate configs/company_a.yaml   # 설정·데이터 검사
 python -m osaf run configs/company_a.yaml        # 학습, 평가, 사전 예측, 사전 보고서
 python -m osaf post-report runs/<run_id>         # 실측 대비 사후 보고서
 python -m osaf operators                         # 사용할 수 있는 연산자·알고리즘 목록
+```
+
+PyTorch는 `algorithm: mlp`를 쓸 때만 필요합니다. NVIDIA GPU로 학습하려면 CUDA용 PyTorch를 먼저 설치합니다.
+
+```bash
+pip install torch --index-url https://download.pytorch.org/whl/cu130
+uv pip install --torch-backend cu130 -r requirements-gpu-win.lock   # 또는 검증한 버전 그대로 (Windows, Python 3.12)
 ```
 
 결과는 `runs/<run_id>/`에 저장됩니다.
@@ -63,6 +71,19 @@ A사 데이터의 두께 단위는 원본에 적혀 있지 않습니다.
 1. `configs/`에 YAML을 만듭니다. 데이터 경로와 읽기 옵션, ID·시간 컬럼, 타깃, 누수 컬럼, 연산자, 모델을 적습니다.
 2. 공통 연산자로 부족하면 별도 모듈에서 `@register_operator`로 등록하고 YAML의 `plugins`에 모듈 경로를 적습니다.
 3. `python -m osaf validate <설정>`을 통과한 뒤 `python -m osaf run <설정>`을 실행합니다.
+
+## 모델 설정
+
+`model`에 알고리즘과 파라미터를 적습니다. 적지 않은 파라미터는 기본값을 씁니다.
+
+```yaml
+model:
+  algorithm: mlp
+  params: {hidden_size: 64, n_layers: 2, dropout: 0.1}
+```
+
+MLP는 입력과 타깃을 표준화하고, 학습 행의 뒤쪽 15%로 멈출 시점을 정한 뒤 전체 행으로 다시 학습합니다.
+결측을 처리하지 못하므로 `impute` 연산자가 필요합니다. GPU가 있으면 GPU를 쓰고, `device: cpu`로 고정할 수 있습니다.
 
 ## LLM 설정 제안 (선택)
 

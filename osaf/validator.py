@@ -46,6 +46,10 @@ class ValidationResult:
         return [asdict(i) for i in self.issues]
 
 
+def _messages(e: ValidationError) -> str:
+    return "; ".join(f"{'.'.join(map(str, x['loc']))}: {x['msg']}" for x in e.errors())
+
+
 def _check_operators(specs: list[OperatorSpec], where: str, cfg: CompanyConfig,
                      columns: set[str], targets: set[str], issues: list[Issue]) -> None:
     for s in specs:
@@ -55,8 +59,7 @@ def _check_operators(specs: list[OperatorSpec], where: str, cfg: CompanyConfig,
             issues.append(Issue("error", "unknown_operator", f"{where}: {e}"))
             continue
         except ValidationError as e:
-            msg = "; ".join(f"{'.'.join(map(str, x['loc']))}: {x['msg']}" for x in e.errors())
-            issues.append(Issue("error", "bad_operator_params", f"{where}/{s.name}: {msg}"))
+            issues.append(Issue("error", "bad_operator_params", f"{where}/{s.name}: {_messages(e)}"))
             continue
         for c in op.referenced_columns():
             if c not in columns:
@@ -143,11 +146,15 @@ def validate(cfg: CompanyConfig, df: pd.DataFrame) -> ValidationResult:
     for b in cfg.baselines:
         if b.operators is not None:
             _check_operators(b.operators, f"baselines/{b.name}", cfg, cols, tset, issues)
-    for where, name in [("model", cfg.model.algorithm)] + [(f"baselines/{b.name}", b.algorithm) for b in cfg.baselines]:
+    for where, spec in [("model", cfg.model)] + [(f"baselines/{b.name}", b) for b in cfg.baselines]:
         try:
-            get_algorithm(name)
+            get_algorithm(spec.algorithm).build(spec.params)
         except KeyError as e:
             issues.append(Issue("error", "unknown_algorithm", f"{where}: {e}"))
+        except ValidationError as e:
+            issues.append(Issue("error", "bad_model_params", f"{where}/{spec.algorithm}: {_messages(e)}"))
+        except (TypeError, ImportError) as e:
+            issues.append(Issue("error", "bad_model_params", f"{where}/{spec.algorithm}: {e}"))
 
     # 7) 통계적 누수 의심: 입력과 타깃 평균의 상관이 거의 1
     present = [c for c in targets if c in cols and pd.api.types.is_numeric_dtype(df[c])]

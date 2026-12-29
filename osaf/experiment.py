@@ -237,6 +237,8 @@ def run(cfg: CompanyConfig, runs_dir: str | Path = "runs", data_path: str | Path
             for m in models
         },
         "targets": targets,
+        "model": {"algorithm": models[0].algorithm, "params": cfg.model.params,
+                  "training": getattr(models[0].estimator, "info_", None)},
         "profile": prof,
         "valid_metrics": valid_metrics,
     }
