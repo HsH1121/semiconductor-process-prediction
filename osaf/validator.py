@@ -4,6 +4,7 @@
 """
 from __future__ import annotations
 
+import importlib.util
 from dataclasses import asdict, dataclass
 
 import pandas as pd
@@ -155,6 +156,14 @@ def validate(cfg: CompanyConfig, df: pd.DataFrame) -> ValidationResult:
             issues.append(Issue("error", "bad_model_params", f"{where}/{spec.algorithm}: {_messages(e)}"))
         except (TypeError, ImportError) as e:
             issues.append(Issue("error", "bad_model_params", f"{where}/{spec.algorithm}: {e}"))
+    if cfg.model.tuning:
+        from .tuning import TUNERS
+
+        if cfg.model.algorithm not in TUNERS:
+            issues.append(Issue("error", "not_tunable",
+                                f"model: '{cfg.model.algorithm}'은 튜닝을 지원하지 않습니다 (지원: {', '.join(TUNERS)})"))
+        if not importlib.util.find_spec("optuna"):
+            issues.append(Issue("error", "missing_package", "tuning에는 optuna가 필요합니다 (pip install -r requirements.txt)"))
 
     # 7) 통계적 누수 의심: 입력과 타깃 평균의 상관이 거의 1
     present = [c for c in targets if c in cols and pd.api.types.is_numeric_dtype(df[c])]

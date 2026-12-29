@@ -10,7 +10,7 @@
 - **설정 주도 실행**: 데이터 경로, 타깃, 누수 컬럼, Feature 연산자, 모델을 회사별 YAML에 적습니다.
 - **학습 전 검사**: 없는 컬럼, 타깃·누수 컬럼 사용, 타깃과 상관이 지나치게 높은 입력 등을 발견하면 학습하지 않습니다.
 - **시간순·lot 단위 분할**: 무작위로 섞지 않고, 나중에 들어온 웨이퍼를 예측하는 상황을 평가합니다.
-- **모델 선택**: XGBoost, MLP(PyTorch), RandomForest, Ridge 중에서 YAML로 고릅니다.
+- **모델 선택**: XGBoost, MLP(PyTorch), RandomForest, Ridge 중에서 YAML로 고릅니다. XGBoost와 MLP는 파라미터를 자동으로 찾을 수 있습니다.
 - **사전·사후 보고서**: 계측 전 예측과, 실측이 나온 뒤의 오차를 보고합니다.
 - **LLM 설정 제안**: LLM은 설정만 제안합니다. 코드를 만들거나 실행하지 않으며, 검사를 통과하고 사람이 승인해야 저장됩니다.
 
@@ -84,6 +84,18 @@ model:
 
 MLP는 입력과 타깃을 표준화하고, 학습 행의 뒤쪽 15%로 멈출 시점을 정한 뒤 전체 행으로 다시 학습합니다.
 결측을 처리하지 못하므로 `impute` 연산자가 필요합니다. GPU가 있으면 GPU를 쓰고, `device: cpu`로 고정할 수 있습니다.
+
+XGBoost와 MLP는 `tuning`을 적으면 파라미터를 자동으로 찾습니다(Optuna).
+
+```yaml
+model:
+  algorithm: xgboost
+  params: {n_estimators: 400, learning_rate: 0.05, max_depth: 6}   # 첫 시도
+  tuning: {trials: 20, folds: 3, patience: 30}                     # 적지 않으면 이 값
+```
+
+학습 구간 안에서만 교차검증하며, 시간순·lot 분할이면 그 순서와 lot을 지켜 나눕니다. 트리 수와 epoch도 조기 종료로 함께 정합니다.
+찾은 값은 사전 보고서에 나오고, `params`에 옮겨 적으면 튜닝 없이 같은 모델을 학습합니다.
 
 ## LLM 설정 제안 (선택)
 

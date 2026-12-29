@@ -114,9 +114,18 @@ class FeatureConfig(_Strict):
     operators: list[OperatorSpec] = []
 
 
+class TuningConfig(_Strict):
+    """params를 학습 구간 안의 교차검증으로 찾는다 (Optuna). 설정의 params가 첫 시도다."""
+
+    trials: int = Field(20, ge=1)
+    folds: int = Field(3, ge=2)
+    patience: int = Field(30, ge=1)  # 오차가 이만큼 연속으로 줄지 않으면 그 시도의 학습을 멈춘다
+
+
 class ModelSpec(_Strict):
     algorithm: str
     params: dict[str, Any] = {}
+    tuning: TuningConfig | None = None
 
 
 class BaselineSpec(_Strict):
