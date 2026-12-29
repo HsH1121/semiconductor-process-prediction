@@ -107,7 +107,8 @@ class OneHot(Operator):
         return list(self.params.columns)
 
     def fit(self, X):
-        self.levels_ = {c: sorted(X[c].dropna().astype(str).unique()) for c in self.params.columns}
+        # 범주가 하나뿐이라 drop_constant가 먼저 뺀 컬럼은 건너뛴다 (데이터를 작게 나누면 생길 수 있다)
+        self.levels_ = {c: sorted(X[c].dropna().astype(str).unique()) for c in self.params.columns if c in X}
         return self
 
     def transform(self, X):

@@ -19,6 +19,12 @@ def test_one_hot_unseen_level_is_all_zero():
     assert list(out.columns) == ["c==x", "c==y"] and out.values.sum() == 0
 
 
+def test_one_hot_skips_a_category_dropped_as_constant():
+    pipe = FeaturePipeline([OperatorSpec(name="drop_constant"), OperatorSpec(name="one_hot", params={"columns": ["c"]})])
+    assert list(pipe.fit_transform(pd.DataFrame({"a": [1, 2], "c": ["x", "x"]}))) == ["a"]
+    assert list(pipe.transform(pd.DataFrame({"a": [3], "c": ["y"]}))) == ["a"]
+
+
 def test_pipeline_keeps_train_columns():
     tr = pd.DataFrame({"a": [1.0, np.nan, np.nan, np.nan], "b": [1.0, 2.0, 3.0, 4.0], "k": [5, 5, 5, 5]})
     te = pd.DataFrame({"a": [1.0], "b": [9.0], "k": [7]})

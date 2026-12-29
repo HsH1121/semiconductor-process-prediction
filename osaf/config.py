@@ -128,6 +128,24 @@ class ModelSpec(_Strict):
     tuning: TuningConfig | None = None
 
 
+class CandidateSpec(ModelSpec):
+    """본 모델 후보. 이름을 적지 않으면 알고리즘 이름을 쓰고, 튜닝하는 후보는 뒤에 _tuned를 붙인다."""
+
+    name: str = ""
+
+    @model_validator(mode="after")
+    def _default_name(self) -> "CandidateSpec":
+        self.name = self.name or self.algorithm + ("_tuned" if self.tuning else "")
+        return self
+
+
+class SelectionConfig(_Strict):
+    """model과 candidates를 반복 검증으로 비교해 가장 좋은 것을 본 모델로 쓴다."""
+
+    candidates: list[CandidateSpec] = Field(min_length=1)
+    folds: int = Field(5, ge=2)  # 신규 구간을 뺀 데이터를 나누는 횟수
+
+
 class BaselineSpec(_Strict):
     """기준선. operators가 없으면 features.operators 대신 이 목록을 쓴다."""
 
@@ -181,6 +199,7 @@ class CompanyConfig(_Strict):
     split: SplitConfig = SplitConfig()
     features: FeatureConfig = FeatureConfig()
     model: ModelSpec
+    selection: SelectionConfig | None = None
     baselines: list[BaselineSpec] = []
     validation: ValidationConfig = ValidationConfig()
     report: ReportConfig = ReportConfig()
@@ -191,6 +210,17 @@ class CompanyConfig(_Strict):
 
     # YAML 파일 위치 (상대 경로 해석용)
     source_path: str | None = None
+
+    @model_validator(mode="after")
+    def _unique_candidates(self) -> "CompanyConfig":
+        if self.selection and len(self.candidates()) <= len(self.selection.candidates):
+            raise ValueError("selection: 후보 이름이 겹칩니다 (model도 후보입니다). name을 다르게 적으세요")
+        return self
+
+    def candidates(self) -> dict[str, CandidateSpec]:
+        """본 모델 후보. model이 항상 맨 앞이고, 점수가 같으면 앞의 후보를 쓴다."""
+        specs = [CandidateSpec(**self.model.model_dump())] + (self.selection.candidates if self.selection else [])
+        return {c.name: c for c in specs}
 
     def dataset_path(self) -> Path:
         p = Path(self.dataset.path)

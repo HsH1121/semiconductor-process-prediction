@@ -1,7 +1,9 @@
 """학습·평가·사전 예측을 한 번에 실행하는 E2E 흐름.
 
-load -> validate -> row filter -> time split -> profile -> (tuning) -> feature pipeline -> train
+load -> validate -> row filter -> time split -> profile -> (후보 비교, tuning) -> feature pipeline -> train
 -> valid 평가(본 모델 + 기준선) -> new 구간 사전 예측 저장 -> 사전 보고서
+
+후보를 비교하는 설정(selection)은 평가한 뒤 학습+검증 구간으로 다시 학습한 모델로 new 구간을 예측한다.
 """
 from __future__ import annotations
 
@@ -16,7 +18,7 @@ import joblib
 import numpy as np
 import pandas as pd
 
-from .config import CompanyConfig, OperatorSpec
+from .config import CompanyConfig, ModelSpec, OperatorSpec
 from .features import FeaturePipeline
 from .loader import apply_row_filters, load_measured
 from .metrics import regression_metrics
@@ -105,12 +107,16 @@ def _file_md5(path: Path) -> str:
     return h.hexdigest()
 
 
-def group_cross_validate(cfg: CompanyConfig, params: dict, df: pd.DataFrame, idx: pd.Index, inputs: list[str],
+def _model_specs(cfg: CompanyConfig, model: ModelSpec, params: dict) -> list[tuple]:
+    """fit_model에 넘길 (이름, 알고리즘, params, 연산자). 본 모델 다음에 기준선이 온다."""
+    specs = [("model", model.algorithm, params, cfg.features.operators)]
+    return specs + [(b.name, b.algorithm, b.params, cfg.features.operators if b.operators is None else b.operators)
+                    for b in cfg.baselines]
+
+
+def group_cross_validate(cfg: CompanyConfig, specs: list[tuple], df: pd.DataFrame, idx: pd.Index, inputs: list[str],
                          targets: list[str]) -> tuple[dict[str, np.ndarray], dict]:
-    """idx 안에서 그룹을 하나씩 빼고 학습해 뺀 그룹을 예측한다 (모델·기준선 모두). params는 본 모델의 파라미터다."""
-    specs = [("model", cfg.model.algorithm, params, cfg.features.operators)]
-    specs += [(b.name, b.algorithm, b.params, cfg.features.operators if b.operators is None else b.operators)
-              for b in cfg.baselines]
+    """idx 안에서 그룹을 하나씩 빼고 학습해 뺀 그룹을 예측한다 (모델·기준선 모두)."""
     groups = df.loc[idx, cfg.split.group_column].to_numpy()
     oof = {name: np.full((len(idx), len(targets)), np.nan) for name, *_ in specs}
     fold_rmse: dict[str, list[float]] = {name: [] for name in oof}
@@ -158,17 +164,26 @@ def run(cfg: CompanyConfig, runs_dir: str | Path = "runs", data_path: str | Path
 
     prof = profile(cfg, df.loc[train_idx], inputs)
 
-    params, tuning = cfg.model.params, None
-    if cfg.model.tuning:
+    spec, fit_idx, selection = cfg.model, train_idx, None
+    if cfg.selection:
+        from .selection import select
+
+        fit_idx = train_idx if grouped else train_idx.append(valid_idx)  # 신규 구간을 뺀 전부
+        selection = select(cfg, df.loc[fit_idx], inputs, targets)
+        spec = cfg.candidates()[selection["selected"]]
+    params, tuning = spec.params, None
+    if spec.tuning:
         from .tuning import search
 
-        params, tuning = search(cfg, cfg.model, df.loc[train_idx], inputs, targets)
+        params, tuning = search(cfg, spec, df.loc[fit_idx], inputs, targets)
 
     cfg_dump = cfg.model_dump(exclude={"source_path", "llm"})  # llm 전송 옵션은 모델과 무관
     if cfg_dump["split"]["group_column"] is None:
         del cfg_dump["split"]["group_column"]  # 기존 설정의 해시를 바꾸지 않는다
     if cfg_dump["model"]["tuning"] is None:
         del cfg_dump["model"]["tuning"]
+    if cfg_dump["selection"] is None:
+        del cfg_dump["selection"]
     if cfg_dump["llm_proposal"] is None:
         del cfg_dump["llm_proposal"]  # 손으로 쓴 설정의 해시는 이 필드와 무관해야 한다
     # layout 은 그림 표시용이라 모델 버전에 영향을 주지 않는다.
@@ -176,19 +191,17 @@ def run(cfg: CompanyConfig, runs_dir: str | Path = "runs", data_path: str | Path
     cfg_hash = _hash(hashed)[:8]
     now = datetime.now(timezone.utc)
     run_id = f"{cfg.company}-{now:%Y%m%dT%H%M%SZ}-{cfg_hash}"
-    model_version = f"{cfg.company}/{cfg.model.algorithm}/{cfg_hash}"
+    model_version = f"{cfg.company}/{spec.algorithm}/{cfg_hash}"
     run_dir = Path(runs_dir) / run_id
     run_dir.mkdir(parents=True, exist_ok=False)
 
     # 본 모델 + 기준선 학습
-    models = [fit_model("model", cfg.model.algorithm, params, cfg.features.operators, X_tr, Y_tr)]
-    for b in cfg.baselines:
-        specs = b.operators if b.operators is not None else cfg.features.operators
-        models.append(fit_model(b.name, b.algorithm, b.params, specs, X_tr, Y_tr))
+    specs = _model_specs(cfg, spec, params)
+    models = [fit_model(*s, X_tr, Y_tr) for s in specs]
 
     cv = None
     if grouped:
-        valid_preds, cv = group_cross_validate(cfg, params, df, train_idx, inputs, targets)
+        valid_preds, cv = group_cross_validate(cfg, specs, df, train_idx, inputs, targets)
     else:
         valid_preds = {m.name: m.predict(X_va) for m in models}
     valid_metrics = {n: regression_metrics(Y_va.values, P, targets) for n, P in valid_preds.items()}
@@ -201,8 +214,13 @@ def run(cfg: CompanyConfig, runs_dir: str | Path = "runs", data_path: str | Path
     V["run_id"] = run_id
     V.to_csv(run_dir / "valid_predictions.csv", index=False)
 
+    # 후보를 비교했으면 검증 구간까지 넣어 다시 학습한다. 기준선도 같은 행으로 학습해야 비교가 공정하다.
+    refit = len(fit_idx) > len(train_idx)
+    if refit:
+        models = [fit_model(*s, df.loc[fit_idx, inputs], df.loc[fit_idx, targets]) for s in specs]
+
     # 사전 예측 (new 구간) - 실측과 분리된 예측 테이블로 저장
-    ood = out_of_range_counts(X_tr, X_new)
+    ood = out_of_range_counts(df.loc[fit_idx, inputs], X_new)
     pred_frames = []
     for m in models:
         P = pd.DataFrame(m.predict(X_new), columns=[PRED_PREFIX + t for t in targets], index=new_idx)
@@ -239,6 +257,7 @@ def run(cfg: CompanyConfig, runs_dir: str | Path = "runs", data_path: str | Path
             "new_time": [str(df.loc[new_idx, tc].min()), str(df.loc[new_idx, tc].max())] if tc else None,
             "new_ids": df.loc[new_idx, idc].tolist(),
             "train_ids": df.loc[train_idx, idc].tolist(),
+            **({"refit_ids": df.loc[fit_idx, idc].tolist()} if refit else {}),
             **({"group_column": cfg.split.group_column, "cv": cv,
                 "train_groups": int(df.loc[train_idx, cfg.split.group_column].nunique()),
                 "new_groups": int(df.loc[new_idx, cfg.split.group_column].nunique())} if grouped else {}),
@@ -250,8 +269,9 @@ def run(cfg: CompanyConfig, runs_dir: str | Path = "runs", data_path: str | Path
             for m in models
         },
         "targets": targets,
-        "model": {"algorithm": models[0].algorithm, "params": params, "tuning": tuning,
+        "model": {"algorithm": spec.algorithm, "params": params, "tuning": tuning,
                   "training": getattr(models[0].estimator, "info_", None)},
+        **({"selection": selection} if selection else {}),
         "profile": prof,
         "valid_metrics": valid_metrics,
     }
