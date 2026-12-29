@@ -10,7 +10,7 @@ from dataclasses import asdict, dataclass
 import pandas as pd
 from pydantic import ValidationError
 
-from .config import CompanyConfig, OperatorSpec
+from .config import PARTITIONS, CompanyConfig, OperatorSpec
 from .features.registry import get_operator
 from .loader import resolve_inputs
 from .models.registry import get_algorithm
@@ -137,8 +137,17 @@ def validate(cfg: CompanyConfig, df: pd.DataFrame) -> ValidationResult:
             issues.append(Issue("error", "bad_group", f"'{gc}' 결측 {int(df[gc].isna().sum())}행"))
         elif df[gc].nunique() < 3:
             issues.append(Issue("error", "too_few_groups", f"'{gc}' 그룹 {df[gc].nunique()}개 < 최소 3"))
-        if gc in inputs:
-            issues.append(Issue("error", "group_as_input", f"분할 기준 '{gc}'는 입력으로 쓸 수 없습니다"))
+    pc = cfg.split.partition_column
+    if pc:
+        if pc not in cols:
+            issues.append(Issue("error", "missing_column", f"split.partition_column: 컬럼 '{pc}' 없음"))
+        elif (found := set(df[pc].unique())) != (need := set(PARTITIONS.values())):
+            issues.append(Issue("error", "bad_partition",
+                                f"'{pc}'에는 {', '.join(sorted(need))}가 모두 있고 다른 값은 없어야 합니다 "
+                                f"(없음: {sorted(need - found)}, 다른 값: {[str(v) for v in found - need][:5]})"))
+    for c in (gc, pc):
+        if c in inputs:
+            issues.append(Issue("error", "group_as_input", f"분할 기준 '{c}'는 입력으로 쓸 수 없습니다"))
     if len(df) < cfg.validation.min_rows:
         issues.append(Issue("error", "too_few_rows", f"행 {len(df)}개 < 최소 {cfg.validation.min_rows}"))
 

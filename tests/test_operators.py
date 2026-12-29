@@ -72,6 +72,15 @@ def test_plugin_registration_and_duplicates():
         register_operator(Clash)
 
 
+@pytest.mark.filterwarnings("error")
+def test_random_forest_accepts_a_single_target():
+    from osaf.models.registry import get_algorithm
+
+    X = pd.DataFrame({"x": np.arange(20.0)})
+    model = get_algorithm("random_forest").build({"n_estimators": 5, "n_jobs": 1}).fit(X, X.to_numpy())
+    assert model.predict(X).shape == (20,)
+
+
 def test_xgboost_learns_tiny_scale_targets():
     """면저항처럼 값이 아주 작은 타깃도 같은 XGBoost 로 학습된다."""
     import numpy as np

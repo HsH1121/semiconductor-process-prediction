@@ -18,7 +18,7 @@ import joblib
 import numpy as np
 import pandas as pd
 
-from .config import CompanyConfig, ModelSpec, OperatorSpec
+from .config import PARTITIONS, CompanyConfig, ModelSpec, OperatorSpec
 from .features import FeaturePipeline
 from .loader import apply_row_filters, load_measured
 from .metrics import regression_metrics
@@ -78,6 +78,10 @@ def time_split(cfg: CompanyConfig, df: pd.DataFrame) -> dict[str, pd.Index]:
         is_new = groups.isin(list(names[-n_new:]))
         order = df.sort_values(cfg.dataset.time_column or cfg.dataset.id_column).index
         return {"train": order[~is_new.loc[order]], "valid": order[:0], "new": order[is_new.loc[order]]}
+    if s.method == "predefined":
+        # 파일이 ID 순으로 정렬돼 있어도 뒤쪽 행이 치우치지 않게 섞는다 (MLP는 뒤쪽 행으로 멈출 시점을 정한다)
+        parts = df[s.partition_column].sample(frac=1.0, random_state=s.seed)
+        return {name: parts.index[parts == value] for name, value in PARTITIONS.items()}
     if s.method == "time":
         order = df.sort_values([cfg.dataset.time_column, cfg.dataset.id_column]).index
     else:
@@ -178,8 +182,9 @@ def run(cfg: CompanyConfig, runs_dir: str | Path = "runs", data_path: str | Path
         params, tuning = search(cfg, spec, df.loc[fit_idx], inputs, targets)
 
     cfg_dump = cfg.model_dump(exclude={"source_path", "llm"})  # llm 전송 옵션은 모델과 무관
-    if cfg_dump["split"]["group_column"] is None:
-        del cfg_dump["split"]["group_column"]  # 기존 설정의 해시를 바꾸지 않는다
+    for key in ("group_column", "partition_column"):
+        if cfg_dump["split"][key] is None:
+            del cfg_dump["split"][key]  # 기존 설정의 해시를 바꾸지 않는다
     if cfg_dump["model"]["tuning"] is None:
         del cfg_dump["model"]["tuning"]
     if cfg_dump["selection"] is None:

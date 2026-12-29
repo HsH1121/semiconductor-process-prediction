@@ -54,7 +54,7 @@ def apply_row_filters(cfg: CompanyConfig, df: pd.DataFrame) -> tuple[pd.DataFram
 def resolve_inputs(cfg: CompanyConfig, columns: list[str]) -> list[str]:
     """입력 컬럼 목록을 정한다. 누수/타깃/제외 컬럼은 여기서도 한 번 더 걸러진다."""
     targets = set(cfg.targets.resolve())
-    meta = {cfg.dataset.id_column, cfg.dataset.time_column, cfg.split.group_column}
+    meta = {cfg.dataset.id_column, cfg.dataset.time_column, cfg.split.group_column, cfg.split.partition_column}
     if cfg.inputs.columns is not None:
         return list(cfg.inputs.columns)  # 명시 목록은 Validator가 누수 여부를 검사
     excl = set(cfg.inputs.exclude_columns)

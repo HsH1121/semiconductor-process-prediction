@@ -53,10 +53,15 @@ def _xgb(params):
     return TransformedTargetRegressor(regressor=XGBRegressor(**defaults), transformer=StandardScaler())
 
 
+class _RandomForest(RandomForestRegressor):
+    def fit(self, X, y):  # 타깃이 하나일 때 2차원으로 넘기면 sklearn이 매번 경고한다
+        return super().fit(X, y[:, 0] if y.shape[1] == 1 else y)
+
+
 def _rf(params):
     defaults = dict(n_estimators=300, min_samples_leaf=2, max_features=0.33, n_jobs=-1, random_state=42)
     defaults.update(params)
-    return RandomForestRegressor(**defaults)
+    return _RandomForest(**defaults)
 
 
 register_algorithm(Algorithm("mean", lambda p: DummyRegressor(strategy="mean"), True,
