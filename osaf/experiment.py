@@ -1,6 +1,6 @@
 """학습·평가·사전 예측을 한 번에 실행하는 E2E 흐름.
 
-load -> validate -> row filter -> time split -> profile -> feature pipeline -> train
+load -> validate -> row filter -> time split -> profile -> (tuning) -> feature pipeline -> train
 -> valid 평가(본 모델 + 기준선) -> new 구간 사전 예측 저장 -> 사전 보고서
 """
 from __future__ import annotations
@@ -45,14 +45,19 @@ class FittedModel:
         return np.asarray(pred, float).reshape(len(X), -1)
 
 
-def fit_model(name: str, algorithm: str, params: dict, specs: list[OperatorSpec],
-              X: pd.DataFrame, Y: pd.DataFrame) -> FittedModel:
-    algo = get_algorithm(algorithm)
+def fit_pipeline(name: str, algorithm: str, specs: list[OperatorSpec],
+                 X: pd.DataFrame) -> tuple[FeaturePipeline, pd.DataFrame]:
     pipe = FeaturePipeline(specs)
     Z = pipe.fit_transform(X)
-    if not algo.supports_nan and Z.isna().any().any():
+    if not get_algorithm(algorithm).supports_nan and Z.isna().any().any():
         raise ValueError(f"{name}: '{algorithm}'은 결측을 처리하지 못합니다. impute 연산자를 넣으세요")
-    est = algo.build(params)
+    return pipe, Z
+
+
+def fit_model(name: str, algorithm: str, params: dict, specs: list[OperatorSpec],
+              X: pd.DataFrame, Y: pd.DataFrame) -> FittedModel:
+    pipe, Z = fit_pipeline(name, algorithm, specs, X)
+    est = get_algorithm(algorithm).build(params)
     est.fit(Z, Y.values)
     return FittedModel(name, algorithm, pipe, est)
 
@@ -100,10 +105,10 @@ def _file_md5(path: Path) -> str:
     return h.hexdigest()
 
 
-def group_cross_validate(cfg: CompanyConfig, df: pd.DataFrame, idx: pd.Index, inputs: list[str],
+def group_cross_validate(cfg: CompanyConfig, params: dict, df: pd.DataFrame, idx: pd.Index, inputs: list[str],
                          targets: list[str]) -> tuple[dict[str, np.ndarray], dict]:
-    """idx 안에서 그룹을 하나씩 빼고 학습해 뺀 그룹을 예측한다 (모델·기준선 모두)."""
-    specs = [("model", cfg.model.algorithm, cfg.model.params, cfg.features.operators)]
+    """idx 안에서 그룹을 하나씩 빼고 학습해 뺀 그룹을 예측한다 (모델·기준선 모두). params는 본 모델의 파라미터다."""
+    specs = [("model", cfg.model.algorithm, params, cfg.features.operators)]
     specs += [(b.name, b.algorithm, b.params, cfg.features.operators if b.operators is None else b.operators)
               for b in cfg.baselines]
     groups = df.loc[idx, cfg.split.group_column].to_numpy()
@@ -153,9 +158,17 @@ def run(cfg: CompanyConfig, runs_dir: str | Path = "runs", data_path: str | Path
 
     prof = profile(cfg, df.loc[train_idx], inputs)
 
+    params, tuning = cfg.model.params, None
+    if cfg.model.tuning:
+        from .tuning import search
+
+        params, tuning = search(cfg, cfg.model, df.loc[train_idx], inputs, targets)
+
     cfg_dump = cfg.model_dump(exclude={"source_path", "llm"})  # llm 전송 옵션은 모델과 무관
     if cfg_dump["split"]["group_column"] is None:
         del cfg_dump["split"]["group_column"]  # 기존 설정의 해시를 바꾸지 않는다
+    if cfg_dump["model"]["tuning"] is None:
+        del cfg_dump["model"]["tuning"]
     if cfg_dump["llm_proposal"] is None:
         del cfg_dump["llm_proposal"]  # 손으로 쓴 설정의 해시는 이 필드와 무관해야 한다
     # layout 은 그림 표시용이라 모델 버전에 영향을 주지 않는다.
@@ -168,14 +181,14 @@ def run(cfg: CompanyConfig, runs_dir: str | Path = "runs", data_path: str | Path
     run_dir.mkdir(parents=True, exist_ok=False)
 
     # 본 모델 + 기준선 학습
-    models = [fit_model("model", cfg.model.algorithm, cfg.model.params, cfg.features.operators, X_tr, Y_tr)]
+    models = [fit_model("model", cfg.model.algorithm, params, cfg.features.operators, X_tr, Y_tr)]
     for b in cfg.baselines:
         specs = b.operators if b.operators is not None else cfg.features.operators
         models.append(fit_model(b.name, b.algorithm, b.params, specs, X_tr, Y_tr))
 
     cv = None
     if grouped:
-        valid_preds, cv = group_cross_validate(cfg, df, train_idx, inputs, targets)
+        valid_preds, cv = group_cross_validate(cfg, params, df, train_idx, inputs, targets)
     else:
         valid_preds = {m.name: m.predict(X_va) for m in models}
     valid_metrics = {n: regression_metrics(Y_va.values, P, targets) for n, P in valid_preds.items()}
@@ -237,7 +250,7 @@ def run(cfg: CompanyConfig, runs_dir: str | Path = "runs", data_path: str | Path
             for m in models
         },
         "targets": targets,
-        "model": {"algorithm": models[0].algorithm, "params": cfg.model.params,
+        "model": {"algorithm": models[0].algorithm, "params": params, "tuning": tuning,
                   "training": getattr(models[0].estimator, "info_", None)},
         "profile": prof,
         "valid_metrics": valid_metrics,

@@ -76,14 +76,21 @@ def _split_note(s: dict) -> str:
             f"신규는 시간상 뒤쪽 {s['new_groups']}개 그룹이다. 그룹 수가 적어 수치가 크게 흔들릴 수 있다.")
 
 
-def _training_note(model: dict) -> list[str]:
-    t = model.get("training")
-    if not t:
-        return []
-    note = f"- 본 모델 학습: {t['device']}에서 {t['epochs']} epoch"
-    if t["stopped_early"] is False:
-        note += " (최대 epoch까지 오차가 줄었다. `max_epochs`를 늘리면 더 나아질 수 있다)"
-    return [note, ""]
+def _model_note(model: dict, grouped: bool) -> list[str]:
+    """본 모델의 파라미터를 어떻게 정했고 얼마나 학습했는지. 예전 run 에는 이 기록이 없다."""
+    lines = []
+    if t := model.get("tuning"):
+        lines += [
+            f"- 튜닝: {t['trials']}회 시도 (중단 {t['pruned']}, 실패 {t['failed']}), 학습 행 안의 {t['folds']}분할 교차검증 점수 "
+            f"{'-' if t['first_score'] is None else _f(t['first_score'])} → {_f(t['score'])} (타깃별 RMSE/표준편차의 평균, 낮을수록 좋음)",
+            f"- 찾은 파라미터: `{json.dumps(model['params'], ensure_ascii=False)}`. 설정의 `params`에 옮겨 적으면 튜닝 없이 같은 모델을 학습한다.",
+        ]
+        if grouped:
+            lines.append("- 검증 그룹도 튜닝에 쓰였으므로 아래 검증 수치는 조금 낙관적일 수 있다.")
+    if t := model.get("training"):
+        lines.append(f"- 본 모델 학습: {t['device']}에서 {t['epochs']} epoch" + (
+            " (최대 epoch까지 오차가 줄었다. `max_epochs`를 늘리면 더 나아질 수 있다)" if t["stopped_early"] is False else ""))
+    return lines + [""] if lines else []
 
 
 def write_pre_report(run_dir: str | Path) -> Path:
@@ -135,7 +142,7 @@ def write_pre_report(run_dir: str | Path) -> Path:
         L.append(f"  - [{w['code']}] {w['message']}")
 
     L += ["", "## 성능 (검증 구간, 지점 평균)", ""]
-    L += _training_note(meta.get("model") or {})  # 예전 run 에는 이 항목이 없다
+    L += _model_note(meta.get("model") or {}, s["method"] == "group")
     L += _metrics_table(vm, ref)
     L += ["", "<details><summary>지점별 검증 성능</summary>", ""]
     L += _per_target_table(vm, targets, names)

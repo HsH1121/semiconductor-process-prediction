@@ -3,6 +3,7 @@ numpy>=1.26
 scikit-learn>=1.5
 xgboost>=2.0
 torch>=2.4
+optuna>=4.0,<5
 pydantic>=2.6
 pyyaml>=6.0
 joblib>=1.3

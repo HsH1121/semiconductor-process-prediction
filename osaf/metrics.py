@@ -17,3 +17,15 @@ def regression_metrics(y_true: np.ndarray, y_pred: np.ndarray, target_names: lis
         }
     overall = {k: float(np.mean([v[k] for v in per.values()])) for k in ("mae", "rmse", "r2")}
     return {"overall": overall, "per_target": per}
+
+
+def normalized_rmse(y_true: np.ndarray, y_pred: np.ndarray, y_train: np.ndarray) -> float:
+    """타깃별 RMSE를 학습 행의 표준편차로 나눈 값의 평균. 1이면 학습 평균만 예측한 수준이다."""
+    y_true, y_pred, std = np.asarray(y_true, float), np.asarray(y_pred, float), np.std(np.asarray(y_train, float), axis=0)
+    rmse = np.sqrt(((y_pred - y_true) ** 2).mean(axis=0))
+    return float((rmse / np.where(std > 0, std, 1.0)).mean())
+
+
+def mean_score(scores: list[float]) -> float:
+    """분할별 점수의 기하평균. 비율로 비교하므로 극단값이 몰린 한 분할이 결과를 좌우하지 않는다."""
+    return float(np.exp(np.mean(np.log(np.maximum(scores, 1e-12)))))
